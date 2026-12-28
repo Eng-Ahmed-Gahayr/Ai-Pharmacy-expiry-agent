@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Save, CheckCircle2, FileSpreadsheet, Upload, Download, XCircle } from 'lucide-react';
 import { apiRequest, downloadFile } from '../api';
+import { decodeBarcodeImage } from '../barcodeReader';
 import { SO } from '../so';
 
 // Client-side preview only; authoritative calculation always runs on the server (server/expiry.js).
@@ -28,6 +29,8 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
   const [barcode, setBarcode] = useState('');
   const [barcodeScanOpen, setBarcodeScanOpen] = useState(false);
   const [barcodeBusy, setBarcodeBusy] = useState(false);
+  const [barcodeImageBusy, setBarcodeImageBusy] = useState(false);
+  const [manualBarcode, setManualBarcode] = useState('');
   const [barcodeMsg, setBarcodeMsg] = useState('');
   const [barcodeErr, setBarcodeErr] = useState('');
   const videoRef = useRef(null);
@@ -121,6 +124,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
         body: { barcode: rawBarcode, format },
       });
       setBarcode(result.barcode);
+      setManualBarcode(result.barcode);
       setBatchNo(result.batchNo || '');
       setExpiryDate(result.expiryDate || '');
       setQuantity('');
@@ -145,8 +149,9 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
         setCustomCategory('');
         setBarcodeMsg(SO.addBatch.barcode.unknown);
       }
-    } catch {
-      setBarcodeErr(SO.addBatch.barcode.lookupFailed);
+    } catch (err) {
+      if (err.code === 'INVALID_BARCODE_CHECK_DIGIT') setBarcodeErr(SO.addBatch.barcode.checkDigitInvalid);
+      else setBarcodeErr(SO.addBatch.barcode.lookupFailed);
     } finally {
       setBarcodeBusy(false);
     }
@@ -156,6 +161,36 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
     scannerControlsRef.current?.stop();
     scannerControlsRef.current = null;
     setBarcodeScanOpen(false);
+  }
+
+  async function handleBarcodeImage(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setBarcodeErr('');
+    setBarcodeMsg('');
+    setBarcodeImageBusy(true);
+    try {
+      const result = await decodeBarcodeImage(file);
+      await handleBarcodeResult(result.barcode, result.format);
+    } catch (err) {
+      if (err.code === 'INVALID_IMAGE_TYPE') setBarcodeErr(SO.addBatch.barcode.imageType);
+      else if (err.code === 'IMAGE_TOO_LARGE') setBarcodeErr(SO.addBatch.barcode.imageTooLarge);
+      else if (err.code === 'INVALID_BARCODE_CHECK_DIGIT') setBarcodeErr(SO.addBatch.barcode.checkDigitInvalid);
+      else setBarcodeErr(SO.addBatch.barcode.imageNoCode);
+    } finally {
+      setBarcodeImageBusy(false);
+    }
+  }
+
+  function handleManualBarcodeLookup() {
+    const value = manualBarcode.trim();
+    if (!value) {
+      setBarcodeErr(SO.addBatch.barcode.numberRequired);
+      return;
+    }
+    handleBarcodeResult(value, '');
   }
 
   async function handleScanFile(e) {
@@ -469,6 +504,41 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           <Camera className="h-5 w-5" aria-hidden="true" />
           <span>{barcodeBusy ? SO.addBatch.barcode.lookupBusy : SO.addBatch.barcode.button}</span>
         </button>
+        <label className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white font-semibold py-3 cursor-pointer ${disabled || barcodeBusy || barcodeImageBusy ? 'opacity-50 pointer-events-none' : 'hover:bg-slate-50'}`}>
+          <Upload className="h-5 w-5" aria-hidden="true" />
+          <span>{barcodeImageBusy ? SO.addBatch.barcode.imageScanning : SO.addBatch.barcode.imageButton}</span>
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="sr-only"
+            disabled={disabled || barcodeBusy || barcodeImageBusy}
+            onChange={handleBarcodeImage}
+          />
+        </label>
+        <div className="space-y-1.5">
+          <label htmlFor="manual-barcode" className="block text-sm font-semibold">{SO.addBatch.barcode.manualLabel}</label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              id="manual-barcode"
+              type="text"
+              inputMode="text"
+              maxLength={128}
+              disabled={disabled || barcodeBusy || barcodeImageBusy}
+              value={manualBarcode}
+              onChange={event => setManualBarcode(event.target.value)}
+              placeholder={SO.addBatch.barcode.manualPlaceholder}
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-base"
+            />
+            <button
+              type="button"
+              disabled={disabled || barcodeBusy || barcodeImageBusy}
+              onClick={handleManualBarcodeLookup}
+              className="rounded-xl bg-primary px-4 py-2.5 font-semibold text-white disabled:opacity-50"
+            >
+              {SO.addBatch.barcode.manualLookup}
+            </button>
+          </div>
+        </div>
         {barcode && (
           <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-sm">
             <span className="font-semibold">{SO.addBatch.barcode.scanned}: </span>

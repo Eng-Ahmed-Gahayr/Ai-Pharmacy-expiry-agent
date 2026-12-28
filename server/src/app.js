@@ -1154,12 +1154,75 @@ function createApp() {
           }
         }
         const image = req.file ? { buffer: req.file.buffer, mimeType: req.file.mimetype } : null;
-        if (!message && !image) {
+        const explicitBarcode = req.body?.barcode;
+        const barcodeInText = !explicitBarcode ? message.match(/(?<!\d)\d{8,14}(?!\d)/)?.[0] : '';
+        const barcodeInput = explicitBarcode || barcodeInText;
+        const barcodeFormat = req.body?.barcodeFormat || '';
+        const hasBarcode = typeof barcodeInput === 'string' && barcodeInput.trim() !== '';
+        if (image && !hasBarcode) {
+          return res.status(400).json({
+            error: 'BARCODE_BROWSER_DECODE_REQUIRED',
+            message: 'Sawirka chat-ka marka hore browser-ka kaga akhri barcode-ka; sawirku AI-ga looma gudbin karo.',
+          });
+        }
+        if (!message && !image && !hasBarcode) {
           return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Message or image is required' });
         }
 
         const pharmacyId = req.user.pharmacyId;
         const isUnpaid = req.pharmacy?.subscriptionStatus === 'unpaid';
+
+        if (hasBarcode) {
+          if (isUnpaid) {
+            return res.status(403).json({ error: 'PAYMENT_REQUIRED', message: 'Akoonku waa akhris kaliya. Ma samayn kartid qabyo cusub.' });
+          }
+          const scan = parseBarcodeScan(barcodeInput, barcodeFormat);
+          if (!scan.ok) {
+            const messageText = scan.error === 'INVALID_BARCODE_CHECK_DIGIT'
+              ? 'Lambarka barcode-ku ma gudbin hubinta digit-ka.'
+              : 'Lambarka barcode-ku sax ma aha.';
+            return res.status(400).json({ error: scan.error, message: messageText });
+          }
+
+          const med = await Medicine.findOne({ pharmacyId, barcode: scan.barcode }).lean();
+          const checked = validateRegisterInput({
+            medicineName: med?.name || '',
+            strength: med?.strength || '',
+            category: med?.category || '',
+            barcode: scan.barcode,
+            batchNo: scan.batchNo,
+            quantity: '',
+            expiryDate: scan.expiryDate,
+          });
+          if (checked.barcodeError) {
+            return res.status(400).json({ error: 'INVALID_BARCODE', message: 'Lambarka barcode-ku sax ma aha.' });
+          }
+          if (checked.barcodeCheckDigitError) {
+            return res.status(400).json({ error: 'INVALID_BARCODE_CHECK_DIGIT', message: 'Lambarka barcode-ku ma gudbin hubinta digit-ka.' });
+          }
+          const proposal = await AgentProposal.create({
+            pharmacyId,
+            createdBy: req.user.id,
+            kind: 'register_batch',
+            type: 'register_batch',
+            payload: checked.draft,
+            missingFields: checked.missingFields,
+            note: '',
+            status: 'pending',
+          });
+          const formatted = formatProposal(proposal.toObject());
+          const reply = med
+            ? 'Barcode-ka waa la akhriyey, dawadii farmashigan ayaana la helay. Magaca, nooca iyo xoogga waa la buuxiyey. Buuxi meelaha maqan ee batch-ka, tirada iyo taariikhda dhicitaanka, kadib guji Xaqiiji.'
+            : 'Barcode-kan farmashigan kuma kaydsana. Magaca dawada hal mar geli, kadib buuxi nooca iyo meelaha batch-ka, tirada iyo taariikhda dhicitaanka ee maqan. Guji Xaqiiji markaad hubiso.';
+          return res.json({
+            ok: true,
+            provider: 'barcode',
+            usage: { inputTokens: 0, outputTokens: 0 },
+            reply,
+            drafts: [formatted],
+            toolCalls: [],
+          });
+        }
 
         const executeTool = async (name, args) => {
           // Strict allowlist: no user/password/admin/delete tools exist. Never accept pharmacyId from args.
@@ -1569,6 +1632,12 @@ function createApp() {
         const checked = validateRegisterInput(merged);
         if (checked.priceError) {
           return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Purchase price must be 0 or greater' });
+        }
+        if (checked.barcodeError) {
+          return res.status(400).json({ error: 'INVALID_BARCODE', message: 'Barcode is invalid' });
+        }
+        if (checked.barcodeCheckDigitError) {
+          return res.status(400).json({ error: 'INVALID_BARCODE_CHECK_DIGIT', message: 'Barcode check digit is invalid' });
         }
         proposal.payload = checked.draft;
         proposal.missingFields = checked.missingFields;

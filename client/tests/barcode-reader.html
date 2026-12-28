@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="so">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tijaabada barcode-ka</title>
+  </head>
+  <body>
+    <main>
+      <h1>Tijaabada barcode-ka sawirka</h1>
+      <p>Dooro <code>barcode-tijaabo.png</code>. Natiijada la filayo: <code>2000000000015</code>.</p>
+      <input id="barcode-image" type="file" accept="image/jpeg,image/png,image/webp" />
+      <p id="result" role="status">Sawir ma jiro.</p>
+    </main>
+    <script type="module">
+      import { decodeBarcodeImage } from '../src/barcodeReader.js';
+
+      const input = document.querySelector('#barcode-image');
+      const result = document.querySelector('#result');
+
+      input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        result.textContent = 'Sawirka waa la akhrinayaa gudaha browser-ka...';
+        try {
+          const decoded = await decodeBarcodeImage(file);
+          result.textContent = decoded.barcode === '2000000000015'
+            ? `Wuu gudbay: ${decoded.barcode} (${decoded.format})`
+            : `Lambarka la akhriyey waa ${decoded.barcode}; waxaa la filayay 2000000000015.`;
+        } catch (error) {
+          result.textContent = `Barcode lagama helin sawirka (${error?.name || 'Error'}: ${error?.message || 'Khalad aan la aqoon'}).`;
+        }
+      });
+    </script>
+  </body>
+</html>

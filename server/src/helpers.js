@@ -1,5 +1,6 @@
 const { Medicine, Batch, ActionLog } = require('../models');
 const { parseExpiry, daysLeft, level, statusBucket, formatUtcDate, mogadishuDateKey } = require('../expiry');
+const { hasValidCheckDigit } = require('./barcode');
 
 function enrichBatch(batchDoc, medById, thresholds, now = new Date()) {
   const med = medById.get(String(batchDoc.medicineId));
@@ -85,7 +86,9 @@ function validateRegisterInput(input = {}) {
   const category = String(input.category || '').trim();
   const strength = String(input.strength || '').trim();
   const batchNo = String(input.batchNo || '').trim().toUpperCase();
-  const barcode = typeof input.barcode === 'string' ? input.barcode.trim() : '';
+  const barcodeInput = input.barcode;
+  const barcodeInputInvalidType = barcodeInput !== undefined && barcodeInput !== null && typeof barcodeInput !== 'string';
+  const barcode = typeof barcodeInput === 'string' ? barcodeInput.trim() : '';
   const supplier = String(input.supplier || '').trim();
   const expiryRaw = String(input.expiryDate || '').trim();
   const expiryDate = expiryRaw ? parseExpiry(expiryRaw) : null;
@@ -135,20 +138,25 @@ function validateRegisterInput(input = {}) {
     expiryDate,
     missingFields,
     priceError,
-    barcodeError: barcode.length > 128 || /[\u0000-\u001f\u007f]/.test(barcode),
+    barcodeError: barcodeInputInvalidType || barcode.length > 128 || /[\u0000-\u001f\u007f]/.test(barcode),
+    barcodeCheckDigitError: /^\d+$/.test(barcode) && [8, 12, 13, 14].includes(barcode.length)
+      && !hasValidCheckDigit(barcode),
   };
 }
 
 // Shared batch registration logic reused by POST /api/batches and confirmed A5 chat drafts.
 async function createBatchRecord({ pharmacyId, pharmacy, userId, input, source = 'user', logAction = false }) {
   const checked = validateRegisterInput(input);
-  const { draft, expiryDate, priceError, barcodeError } = checked;
+  const { draft, expiryDate, priceError, barcodeError, barcodeCheckDigitError } = checked;
 
   if (priceError) {
     return { ok: false, status: 400, error: 'VALIDATION_ERROR', message: 'Purchase price must be 0 or greater' };
   }
   if (barcodeError) {
     return { ok: false, status: 400, error: 'INVALID_BARCODE', message: 'Barcode is invalid' };
+  }
+  if (barcodeCheckDigitError) {
+    return { ok: false, status: 400, error: 'INVALID_BARCODE_CHECK_DIGIT', message: 'Barcode check digit is invalid' };
   }
   if (!draft.medicineName || !draft.category || !draft.batchNo) {
     return {

@@ -25,6 +25,7 @@ const { setEmailTransport } = require('../src/email');
 const { setGeminiFetch, setLlmFetch, toAnthropicTools, generateSomaliSummary, explainDailyPriorities, sanitizeDataText } = require('../src/gemini');
 const { runExpiryJob, checkJobWarning } = require('../src/jobs');
 const { parseExpiry, daysLeft } = require('../expiry');
+const { parseBarcodeScan } = require('../src/barcode');
 const {
   Pharmacy,
   User,
@@ -327,6 +328,31 @@ describe('B3-B4 & T1: Medicines, Batches, Expiry Edge Cases, Actions', () => {
       },
     });
     assert.equal(badQty.status, 400);
+
+    const badBarcodeCheck = await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'BadBarcodeMedicine',
+        category: 'Tablet',
+        barcode: '2000000000014',
+        batchNo: 'BAD-CHECK',
+        quantity: 1,
+        expiryDate: '2027-05',
+      },
+    });
+    assert.equal(badBarcodeCheck.status, 400);
+    assert.equal(badBarcodeCheck.data.error, 'INVALID_BARCODE_CHECK_DIGIT');
+  });
+
+  it('validates EAN and GS1 GTIN check digits before accepting barcode data', () => {
+    assert.equal(parseBarcodeScan('2000000000015', 'EAN_13').ok, true);
+    assert.equal(parseBarcodeScan('2000000000014', 'EAN_13').error, 'INVALID_BARCODE_CHECK_DIGIT');
+    const gs1 = parseBarcodeScan(`\u001d01020000000000151727020010LOT-A`, 'DATA_MATRIX');
+    assert.equal(gs1.ok, true);
+    assert.equal(gs1.barcode, '02000000000015');
+    assert.equal(gs1.batchNo, 'LOT-A');
+    assert.equal(gs1.expiryDate, '2027-02-28');
   });
 
   it('handles UTC+3 midnight boundary deterministically', () => {
@@ -425,7 +451,7 @@ describe('B3-B4 & T1: Medicines, Batches, Expiry Edge Cases, Actions', () => {
     assert.equal(crossPharmacy.status, 200);
     assert.equal(crossPharmacy.data.medicine, null);
 
-    const newGtin = '00099999999999';
+    const newGtin = '00099999999990';
     const beforeCount = await Medicine.countDocuments({ pharmacyId: pharmA.id });
     const unknown = await api('/api/medicines/barcode-lookup', {
       method: 'POST',
@@ -1026,55 +1052,142 @@ describe('A4-A5: Kaaliye Somali Chat with Mocked Gemini', () => {
     setGeminiFetch(null);
   });
 
-  it('supports attached photo in chat to propose a draft without saving', async () => {
+  it('blocks raw chat images from reaching the LLM before browser barcode decoding', async () => {
     const beforeCount = await Batch.countDocuments({ pharmacyId: pharmA.id });
-    let sentInlineData = false;
-    let callNum = 0;
-    setGeminiFetch(async (_url, init) => {
-      callNum += 1;
-      const body = JSON.parse(init.body);
-      if (callNum === 1) {
-        sentInlineData = body.contents.some(c => c.parts.some(p => p.inline_data && p.inline_data.mime_type === 'image/png'));
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({
-            candidates: [{
-              content: {
-                role: 'model',
-                parts: [{
-                  functionCall: {
-                    id: 'fc_photo',
-                    name: 'propose_register_batches',
-                    args: {
-                      batches: [{ medicineName: 'Metformin', batchNo: 'MET-77', expiryDate: '2027-11' }],
-                    },
-                  },
-                }],
-              },
-            }],
-          }),
-        };
-      }
-      return {
-        status: 200,
-        ok: true,
-        json: async () => ({
-          candidates: [{ content: { role: 'model', parts: [{ text: 'Qabyo sawir ah ayaa diyaar ah.' }] } }],
-        }),
-      };
+    let llmCalled = false;
+    setGeminiFetch(async () => {
+      llmCalled = true;
+      throw new Error('Raw chat image must not reach the LLM');
     });
 
     const form = new FormData();
-    form.append('message', 'Diiwaangeli dawadan');
     form.append('image', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), 'pkg.png');
     const res = await api('/api/agent/chat', { method: 'POST', token: ownerAToken, body: form });
-    assert.equal(res.status, 200);
-    assert.equal(sentInlineData, true);
-    assert.equal(res.data.drafts.length, 1);
-    assert.ok(res.data.drafts[0].missingFields.includes('quantity'));
+    assert.equal(res.status, 400);
+    assert.equal(res.data.error, 'BARCODE_BROWSER_DECODE_REQUIRED');
+    assert.equal(llmCalled, false);
     assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
     setGeminiFetch(null);
+  });
+
+  it('handles a decoded chat barcode without sending its image or digits to Gemini, and saves only on Xaqiiji', async () => {
+    const knownGtin = '2000000000015';
+    await Medicine.create({
+      pharmacyId: pharmA.id,
+      name: 'ChatKnownMedicine',
+      strength: '100mg',
+      category: 'Kiniini (Tablet)',
+      barcode: knownGtin,
+    });
+    const privateGtin = '2000000000039';
+    await Medicine.create({
+      pharmacyId: pharmB.id,
+      name: 'ChatPrivateMedicine',
+      strength: '25mg',
+      category: 'Kiniini (Tablet)',
+      barcode: privateGtin,
+    });
+
+    let llmCalled = false;
+    setGeminiFetch(async () => {
+      llmCalled = true;
+      throw new Error('Barcode request must not call the LLM');
+    });
+
+    try {
+      const beforeCount = await Batch.countDocuments({ pharmacyId: pharmA.id });
+      const form = new FormData();
+      form.append('barcode', knownGtin);
+      form.append('barcodeFormat', 'EAN_13');
+      // Even if a client includes the source image, barcode requests are handled without invoking Gemini.
+      form.append('image', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), 'barcode.png');
+      const known = await api('/api/agent/chat', { method: 'POST', token: ownerAToken, body: form });
+      assert.equal(known.status, 200);
+      assert.equal(known.data.provider, 'barcode');
+      assert.equal(known.data.drafts.length, 1);
+      assert.equal(known.data.drafts[0].payload.medicineName, 'ChatKnownMedicine');
+      assert.equal(known.data.drafts[0].payload.category, 'Kiniini (Tablet)');
+      assert.equal(known.data.drafts[0].payload.strength, '100mg');
+      assert.equal(known.data.drafts[0].payload.barcode, knownGtin);
+      assert.deepEqual(known.data.drafts[0].missingFields, ['batchNo', 'quantity', 'expiryDate']);
+      assert.equal(llmCalled, false);
+      assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
+
+      const knownEdited = await api(`/api/agent/proposals/${known.data.drafts[0].id}`, {
+        method: 'PATCH',
+        token: ownerAToken,
+        body: { payload: { batchNo: 'CHAT-01', quantity: 4, expiryDate: '2027-07' } },
+      });
+      assert.equal(knownEdited.status, 200);
+      assert.equal(knownEdited.data.item.payload.barcode, knownGtin);
+      const knownConfirmed = await api(`/api/agent/proposals/${known.data.drafts[0].id}/confirm`, {
+        method: 'POST',
+        token: ownerAToken,
+        body: { confirm: true },
+      });
+      assert.equal(knownConfirmed.status, 200);
+      assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount + 1);
+
+      const crossPharmacy = await api('/api/agent/chat', {
+        method: 'POST',
+        token: ownerAToken,
+        body: { barcode: privateGtin, barcodeFormat: 'EAN_13', pharmacyId: pharmB.id },
+      });
+      assert.equal(crossPharmacy.status, 200);
+      assert.equal(crossPharmacy.data.drafts[0].payload.medicineName, '');
+      await api(`/api/agent/proposals/${crossPharmacy.data.drafts[0].id}/cancel`, {
+        method: 'POST',
+        token: ownerAToken,
+      });
+
+      const unknownGtin = '2000000000022';
+      const unknown = await api('/api/agent/chat', {
+        method: 'POST',
+        token: ownerAToken,
+        body: { barcode: unknownGtin, barcodeFormat: 'EAN_13' },
+      });
+      assert.equal(unknown.status, 200);
+      assert.ok(unknown.data.reply.includes('Magaca dawada hal mar geli'));
+      assert.equal(unknown.data.drafts[0].payload.barcode, unknownGtin);
+      assert.ok(unknown.data.drafts[0].missingFields.includes('medicineName'));
+      assert.equal(await Medicine.findOne({ pharmacyId: pharmA.id, barcode: unknownGtin }).lean(), null);
+
+      const unknownEdited = await api(`/api/agent/proposals/${unknown.data.drafts[0].id}`, {
+        method: 'PATCH',
+        token: ownerAToken,
+        body: {
+          payload: {
+            medicineName: 'ChatNewMedicine',
+            strength: '50mg',
+            category: 'Kiniini (Tablet)',
+            batchNo: 'CHAT-02',
+            quantity: 6,
+            expiryDate: '2028-02',
+          },
+        },
+      });
+      assert.equal(unknownEdited.status, 200);
+      assert.equal(unknownEdited.data.item.payload.barcode, unknownGtin);
+      const unknownConfirmed = await api(`/api/agent/proposals/${unknown.data.drafts[0].id}/confirm`, {
+        method: 'POST',
+        token: ownerAToken,
+        body: { confirm: true },
+      });
+      assert.equal(unknownConfirmed.status, 200);
+      const linked = await Medicine.findOne({ pharmacyId: pharmA.id, barcode: unknownGtin }).lean();
+      assert.equal(linked.name, 'ChatNewMedicine');
+
+      const invalid = await api('/api/agent/chat', {
+        method: 'POST',
+        token: ownerAToken,
+        body: { barcode: '2000000000014', barcodeFormat: 'EAN_13' },
+      });
+      assert.equal(invalid.status, 400);
+      assert.equal(invalid.data.error, 'INVALID_BARCODE_CHECK_DIGIT');
+      assert.equal(llmCalled, false);
+    } finally {
+      setGeminiFetch(null);
+    }
   });
 
   it('proposes stock action (set_quantity) and refuses disallowed tools (delete/password)', async () => {

@@ -11,6 +11,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { apiRequest } from '../api';
+import { decodeBarcodeImage } from '../barcodeReader';
 import { SO } from '../so';
 
 function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
@@ -98,6 +99,7 @@ function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             <div><span className="text-muted">{SO.agent.chatFieldLabels.medicineName}:</span> <strong>{p.medicineName || '—'} {p.strength || ''}</strong></div>
             <div><span className="text-muted">{SO.agent.chatFieldLabels.category}:</span> <strong>{p.category || '—'}</strong></div>
+            {p.barcode && <div className="col-span-2"><span className="text-muted">{SO.agent.chatFieldLabels.barcode}:</span> <code className="break-all">{p.barcode}</code></div>}
             <div><span className="text-muted">{SO.agent.chatFieldLabels.batchNo}:</span> <strong>{p.batchNo || '—'}</strong></div>
             <div><span className="text-muted">{SO.agent.chatFieldLabels.quantity}:</span> <strong>{p.quantity != null ? p.quantity : '—'}</strong></div>
             <div><span className="text-muted">{SO.agent.chatFieldLabels.expiryDate}:</span> <strong>{p.resolvedExpiryDate || p.expiryDate || '—'}</strong></div>
@@ -199,7 +201,10 @@ export default function AgentPage({ disabled, onChanged }) {
   const [activeTab, setActiveTab] = useState('chat');
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
-  const [photo, setPhoto] = useState(null);
+  const [chatBarcode, setChatBarcode] = useState('');
+  const [chatBarcodeFormat, setChatBarcodeFormat] = useState('');
+  const [chatBarcodeNotice, setChatBarcodeNotice] = useState('');
+  const [barcodeDecoding, setBarcodeDecoding] = useState(false);
   const [sending, setSending] = useState(false);
   const [showScrollBtn, setShowScrollBtn] = useState(false);
   const scrollBoxRef = useRef(null);
@@ -259,15 +264,40 @@ export default function AgentPage({ disabled, onChanged }) {
     }
   }, [messages, sending, activeTab, scrollToBottom]);
 
+  async function handleChatImage(file) {
+    if (!file) return;
+    setError('');
+    setChatBarcode('');
+    setChatBarcodeFormat('');
+    setChatBarcodeNotice(SO.agent.chatBarcodeScanning);
+    setBarcodeDecoding(true);
+    try {
+      const decoded = await decodeBarcodeImage(file);
+      setChatBarcode(decoded.barcode);
+      setChatBarcodeFormat(decoded.format);
+      setChatBarcodeNotice(SO.agent.chatBarcodeFound);
+    } catch (err) {
+      setChatBarcode('');
+      setChatBarcodeFormat('');
+      if (err.code === 'INVALID_IMAGE_TYPE') setChatBarcodeNotice(SO.agent.chatBarcodeImageType);
+      else if (err.code === 'IMAGE_TOO_LARGE') setChatBarcodeNotice(SO.agent.chatBarcodeImageTooLarge);
+      else if (err.code === 'INVALID_BARCODE_CHECK_DIGIT') setChatBarcodeNotice(SO.agent.chatBarcodeInvalid);
+      else setChatBarcodeNotice(SO.agent.chatBarcodeNotFound);
+    } finally {
+      setBarcodeDecoding(false);
+    }
+  }
+
   async function sendChatMessage(overrideText) {
     const text = (overrideText !== undefined ? overrideText : input).trim();
-    if ((!text && !photo) || sending) return;
+    const barcode = chatBarcode.trim();
+    const barcodeMessage = Boolean(barcode) || /(?<!\d)\d{8,14}(?!\d)/.test(text);
+    if ((!text && !barcode) || sending || barcodeDecoding) return;
 
     setError('');
     setMsg('');
-    const attached = photo;
     const historyForApi = messages
-      .filter(m => m.text)
+      .filter(m => m.text && !m.barcodeMessage)
       .slice(-12)
       .map(m => ({ role: m.role, text: m.text }));
 
@@ -275,26 +305,23 @@ export default function AgentPage({ disabled, onChanged }) {
     stickToBottomRef.current = true;
     setMessages(prev => [
       ...prev,
-      { role: 'user', text: text || (attached ? `[${attached.name}]` : ''), photoName: attached?.name || '' },
+      { role: 'user', text: text || `${SO.agent.chatBarcodeLabel}: ${barcode}`, barcodeMessage },
     ]);
     if (overrideText === undefined) setInput('');
-    setPhoto(null);
     setSending(true);
 
     try {
-      let res;
-      if (attached) {
-        const form = new FormData();
-        form.append('message', text);
-        form.append('messages', JSON.stringify(historyForApi));
-        form.append('image', attached);
-        res = await apiRequest('/agent/chat', { method: 'POST', body: form, isFormData: true });
-      } else {
-        res = await apiRequest('/agent/chat', {
-          method: 'POST',
-          body: { message: text, messages: historyForApi },
-        });
-      }
+      const res = await apiRequest('/agent/chat', {
+        method: 'POST',
+        body: {
+          message: text,
+          messages: historyForApi,
+          ...(barcode ? { barcode, barcodeFormat: chatBarcodeFormat } : {}),
+        },
+      });
+      setChatBarcode('');
+      setChatBarcodeFormat('');
+      setChatBarcodeNotice('');
 
       setMessages(prev => [
         ...prev,
@@ -310,6 +337,7 @@ export default function AgentPage({ disabled, onChanged }) {
         await load();
       }
     } catch (err) {
+      if (err.code === 'INVALID_BARCODE_CHECK_DIGIT') setChatBarcodeNotice(SO.agent.chatBarcodeInvalid);
       setMessages(prev => [
         ...prev,
         { role: 'model', text: err.message || SO.agent.chatDraftNotConfigured, failed: true },
@@ -529,34 +557,45 @@ export default function AgentPage({ disabled, onChanged }) {
             onSubmit={e => { e.preventDefault(); sendChatMessage(); }}
             className="shrink-0 p-2.5 border-t border-slate-100 bg-white space-y-1.5"
           >
-            {photo && (
-              <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-100 px-3 py-1 text-xs">
-                <span className="truncate font-semibold">{photo.name}</span>
-                <button
-                  type="button"
-                  onClick={() => setPhoto(null)}
-                  className="text-expired font-semibold min-h-0"
-                >
-                  {SO.agent.chatRemovePhoto}
-                </button>
+            {chatBarcodeNotice && (
+              <div role="status" className="rounded-lg bg-blue-50 border border-blue-200 text-blue-950 px-3 py-2 text-xs space-y-1.5">
+                <p>{barcodeDecoding ? SO.agent.chatBarcodeScanning : chatBarcodeNotice}</p>
+                {(chatBarcode || chatBarcodeNotice === SO.agent.chatBarcodeNotFound || chatBarcodeNotice === SO.agent.chatBarcodeInvalid) && (
+                  <label className="block space-y-1">
+                    <span className="font-semibold">{SO.agent.chatBarcodeInputLabel}</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={128}
+                      disabled={sending || barcodeDecoding}
+                      value={chatBarcode}
+                      onChange={event => {
+                        setChatBarcode(event.target.value);
+                        setChatBarcodeFormat('');
+                      }}
+                      placeholder={SO.agent.chatBarcodePlaceholder}
+                      className="w-full rounded-lg border border-blue-300 bg-white px-2.5 py-2 text-sm"
+                    />
+                  </label>
+                )}
               </div>
             )}
             <div className="flex items-end gap-2">
               <label
                 title={SO.agent.chatAttachPhoto}
-                className="shrink-0 inline-flex items-center justify-center rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-ink h-[46px] w-[46px] cursor-pointer"
+                className={`shrink-0 inline-flex items-center justify-center rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-ink h-[46px] w-[46px] ${barcodeDecoding ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}
               >
                 <Paperclip className="h-5 w-5" aria-hidden="true" />
                 <span className="sr-only">{SO.agent.chatAttachPhoto}</span>
                 <input
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
-                  capture="environment"
                   className="sr-only"
+                  disabled={disabled || sending || barcodeDecoding}
                   onChange={e => {
                     const f = e.target.files?.[0];
                     e.target.value = '';
-                    if (f) setPhoto(f);
+                    if (f) handleChatImage(f);
                   }}
                 />
               </label>
@@ -569,7 +608,7 @@ export default function AgentPage({ disabled, onChanged }) {
               />
               <button
                 type="submit"
-                disabled={sending || (!input.trim() && !photo)}
+                disabled={sending || barcodeDecoding || (!input.trim() && !chatBarcode.trim())}
                 className="shrink-0 inline-flex items-center justify-center gap-1 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold px-4 h-[46px] text-sm disabled:opacity-50"
               >
                 <Send className="h-4 w-4" aria-hidden="true" />
