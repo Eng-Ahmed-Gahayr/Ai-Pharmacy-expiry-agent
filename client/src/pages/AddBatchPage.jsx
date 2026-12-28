@@ -38,6 +38,13 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
   const [excelMsg, setExcelMsg] = useState('');
   const [excelErr, setExcelErr] = useState('');
 
+  // Invoice photo import state (Item 6)
+  const [invBusy, setInvBusy] = useState(false);
+  const [invPreview, setInvPreview] = useState(null);
+  const [invRows, setInvRows] = useState([]);
+  const [invMsg, setInvMsg] = useState('');
+  const [invErr, setInvErr] = useState('');
+
   const resolvedPreview = previewExpiry(expiryDate);
   const isCustomCategory = categorySelect === 'Kale';
   const finalCategory = isCustomCategory ? customCategory.trim() : categorySelect;
@@ -188,6 +195,116 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       setExcelErr(err.message || SO.addBatch.excel.failed);
     } finally {
       setExcelBusy(false);
+    }
+  }
+
+  async function handleInvoiceFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setInvErr('');
+    setInvMsg('');
+    setInvPreview(null);
+    setInvRows([]);
+    setInvBusy(true);
+    try {
+      const form = new FormData();
+      form.append('image', file);
+      const res = await apiRequest('/imports/invoice/preview', { method: 'POST', body: form, isFormData: true });
+      setInvPreview(res);
+      setInvRows((res.rows || []).map(r => ({
+        rowNumber: r.rowNumber,
+        medicineName: r.medicineName || '',
+        strength: r.strength || '',
+        category: r.category || '',
+        batchNo: r.batchNo || '',
+        quantity: r.quantity != null ? String(r.quantity) : '',
+        expiryDate: r.expiryDate || '',
+        supplier: r.supplier || '',
+        purchasePrice: r.purchasePrice != null ? String(r.purchasePrice) : '',
+        status: r.status,
+        error: r.error || '',
+      })));
+      if ((res.rows || []).length === 0) setInvMsg(SO.addBatch.invoice.empty);
+    } catch (err) {
+      if (err.code === 'NOT_CONFIGURED' || err.status === 503) setInvErr(SO.addBatch.invoice.notConfigured);
+      else setInvErr(err.message || SO.addBatch.invoice.failed);
+    } finally {
+      setInvBusy(false);
+    }
+  }
+
+  function updateInvRow(idx, field, value) {
+    setInvRows(prev => prev.map((r, i) => (i === idx ? { ...r, [field]: value } : r)));
+  }
+
+  async function handleSaveInvEdits() {
+    if (!invPreview) return;
+    setInvErr('');
+    setInvBusy(true);
+    try {
+      const res = await apiRequest(`/imports/${invPreview.importId}/rows`, {
+        method: 'PATCH',
+        body: { rows: invRows },
+      });
+      setInvPreview(prev => ({ ...prev, summary: res.summary, rows: res.rows }));
+      setInvRows((res.rows || []).map(r => ({
+        rowNumber: r.rowNumber,
+        medicineName: r.medicineName || '',
+        strength: r.strength || '',
+        category: r.category || '',
+        batchNo: r.batchNo || '',
+        quantity: r.quantity != null ? String(r.quantity) : '',
+        expiryDate: r.expiryDate || '',
+        supplier: r.supplier || '',
+        purchasePrice: r.purchasePrice != null ? String(r.purchasePrice) : '',
+        status: r.status,
+        error: r.error || '',
+      })));
+    } catch (err) {
+      setInvErr(err.message || SO.addBatch.invoice.failed);
+    } finally {
+      setInvBusy(false);
+    }
+  }
+
+  async function handleConfirmInvoice() {
+    if (!invPreview) return;
+    setInvErr('');
+    setInvBusy(true);
+    try {
+      const res = await apiRequest(`/imports/${invPreview.importId}/confirm`, {
+        method: 'POST',
+        body: { confirm: true },
+      });
+      setInvMsg(
+        `${SO.addBatch.excel.doneSummary} ${res.inserted} ${SO.addBatch.excel.insertedLabel}, ` +
+        `${res.skippedDuplicates} ${SO.addBatch.excel.skippedDupLabel}, ` +
+        `${res.skippedInvalid} ${SO.addBatch.excel.skippedInvLabel}`
+      );
+      setInvPreview(null);
+      setInvRows([]);
+      if (onSaved) onSaved();
+    } catch (err) {
+      setInvErr(err.message || SO.addBatch.invoice.failed);
+    } finally {
+      setInvBusy(false);
+    }
+  }
+
+  async function handleCancelInvoice() {
+    if (!invPreview) return;
+    setInvErr('');
+    setInvBusy(true);
+    try {
+      await apiRequest(`/imports/${invPreview.importId}/cancel`, { method: 'POST' });
+      setInvPreview(null);
+      setInvRows([]);
+      setInvMsg(SO.addBatch.excel.cancelled);
+    } catch (err) {
+      setInvErr(err.message || SO.addBatch.invoice.failed);
+    } finally {
+      setInvBusy(false);
     }
   }
 
@@ -386,6 +503,107 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           <span>{saving ? SO.saving : SO.addBatch.submit}</span>
         </button>
       </form>
+
+      {/* Item 6: Invoice photo multi-item editable preview */}
+      <div className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-base flex items-center gap-2">
+              <Camera className="h-5 w-5 text-primary" aria-hidden="true" />
+              <span>{SO.addBatch.invoice.title}</span>
+            </h3>
+            <p className="text-xs text-muted mt-0.5">{SO.addBatch.invoice.subtitle}</p>
+          </div>
+          {!geminiConfigured && <span className="text-xs font-semibold text-muted">{SO.notConfigured}</span>}
+        </div>
+
+        <label className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 text-primary font-semibold py-2.5 text-sm cursor-pointer ${disabled || invBusy ? 'opacity-50 pointer-events-none' : 'hover:bg-primary/5'}`}>
+          <Upload className="h-4 w-4" aria-hidden="true" />
+          <span>{invBusy ? SO.addBatch.invoice.scanning : SO.addBatch.invoice.uploadButton}</span>
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            capture="environment"
+            className="sr-only"
+            disabled={disabled || invBusy}
+            onChange={handleInvoiceFile}
+          />
+        </label>
+
+        {invErr && <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 p-2.5 text-sm">{invErr}</div>}
+        {invMsg && <div role="status" className="rounded-lg bg-green-50 border border-green-200 text-green-900 p-2.5 text-sm">{invMsg}</div>}
+
+        {invPreview && (
+          <div className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-3 text-sm">
+            <div className="flex flex-wrap gap-3 text-xs font-semibold">
+              <span>{SO.addBatch.excel.totalLabel}: {invPreview.summary.total}</span>
+              <span className="text-normal">{SO.addBatch.excel.validLabel}: {invPreview.summary.valid}</span>
+              <span className="text-urgent">{SO.addBatch.excel.duplicateLabel}: {invPreview.summary.duplicates}</span>
+              <span className="text-expired">{SO.addBatch.excel.invalidLabel}: {invPreview.summary.invalid}</span>
+            </div>
+
+            <div className="space-y-2 max-h-96 overflow-y-auto">
+              {invRows.map((r, idx) => (
+                <div
+                  key={idx}
+                  className={`rounded-lg p-2.5 border space-y-2 text-xs ${
+                    r.status === 'valid'
+                      ? 'bg-white border-green-200'
+                      : r.status === 'duplicate'
+                        ? 'bg-orange-50 border-orange-200'
+                        : 'bg-red-50 border-red-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-bold">
+                    <span>{SO.addBatch.excel.rowLabel} {r.rowNumber}</span>
+                    <span>
+                      {r.status === 'valid' ? SO.addBatch.excel.statusValid : r.status === 'duplicate' ? SO.addBatch.excel.statusDuplicate : SO.addBatch.excel.statusInvalid}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input value={r.medicineName} onChange={e => updateInvRow(idx, 'medicineName', e.target.value)} placeholder={SO.addBatch.medicineName} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                    <input value={r.category} onChange={e => updateInvRow(idx, 'category', e.target.value)} placeholder={SO.addBatch.category} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                    <input value={r.batchNo} onChange={e => updateInvRow(idx, 'batchNo', e.target.value.toUpperCase())} placeholder={SO.addBatch.batchNo} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs uppercase min-h-[36px]" />
+                    <input value={r.expiryDate} onChange={e => updateInvRow(idx, 'expiryDate', e.target.value)} placeholder="YYYY-MM / YYYY-MM-DD" className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                    <input type="number" min="0" step="1" value={r.quantity} onChange={e => updateInvRow(idx, 'quantity', e.target.value)} placeholder={SO.addBatch.quantity} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                    <input type="number" min="0" step="0.01" value={r.purchasePrice} onChange={e => updateInvRow(idx, 'purchasePrice', e.target.value)} placeholder={SO.addBatch.purchasePrice} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                  </div>
+                  {r.error && <div className="text-expired font-medium">{r.error}</div>}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={disabled || invBusy}
+                onClick={handleSaveInvEdits}
+                className="rounded-xl bg-slate-800 text-white font-semibold px-3.5 py-2 text-xs disabled:opacity-50"
+              >
+                {SO.addBatch.invoice.saveRowEdits}
+              </button>
+              <button
+                type="button"
+                disabled={disabled || invBusy || invPreview.summary.valid === 0}
+                onClick={handleConfirmInvoice}
+                className="inline-flex items-center gap-1 rounded-xl bg-primary text-white font-bold px-4 py-2 text-xs disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                <span>{SO.addBatch.invoice.confirmButton}</span>
+              </button>
+              <button
+                type="button"
+                disabled={disabled || invBusy}
+                onClick={handleCancelInvoice}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white font-semibold px-3.5 py-2 text-xs disabled:opacity-50"
+              >
+                <XCircle className="h-4 w-4" aria-hidden="true" />
+                <span>{SO.addBatch.excel.cancelButton}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* B8 Excel Import */}
       <div className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">

@@ -1423,3 +1423,142 @@ describe('X1 & X4 Security Check: Full Cross-Pharmacy Isolation (Chat, Import, A
     assert.equal(resetCross.status, 404);
   });
 });
+
+describe('Items 4-6: Daily Priorities, Supplier Return Draft, Invoice Photo Import', () => {
+  it('ranks daily priorities deterministically and never suggests expired stock for sale', async () => {
+    // Re-add an expired batch with price in Pharmacy A so ranking has expired + urgent + soon.
+    await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'ExpiredRanked',
+        category: 'Tablet',
+        batchNo: 'EXPR-1',
+        quantity: 5,
+        expiryDate: '2026-11-01',
+        purchasePrice: 10,
+      },
+    });
+    const res = await api('/api/priorities', { token: ownerAToken });
+    assert.equal(res.status, 200);
+    assert.ok(res.data.items.length >= 2);
+    // First item must be expired with action='remove' (NEVER 'sell_first')
+    assert.equal(res.data.items[0].bucket, 'expired');
+    assert.equal(res.data.items[0].action, 'remove');
+    assert.equal(
+      res.data.items.filter(i => i.isExpired).every(i => i.action === 'remove'),
+      true
+    );
+    // Must not contain Pharmacy B batches
+    assert.equal(res.data.items.some(i => i.batchNo === 'B-001'), false);
+
+    // Optional AI explain falls back cleanly when Gemini unconfigured
+    setGeminiFetch(null);
+    const exp = await api('/api/priorities?explain=true', { token: ownerAToken });
+    assert.equal(exp.status, 200);
+    assert.equal(exp.data.source, 'not_configured');
+    assert.ok(exp.data.explanation.includes('Ka saar'));
+  });
+
+  it('builds a real Somali supplier return message draft with wa.me link and scopes by pharmacyId', async () => {
+    const res = await api('/api/suppliers/return-draft', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { batchIds: [batchA1.id], supplier: 'SomMed' },
+    });
+    assert.equal(res.status, 200);
+    assert.ok(res.data.message.includes('AMX-01'));
+    assert.ok(res.data.waUrl.startsWith('https://wa.me/?text='));
+
+    // Cross-pharmacy batchId must return 404
+    const cross = await api('/api/suppliers/return-draft', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { batchIds: [batchB1.id] },
+    });
+    assert.equal(cross.status, 404);
+  });
+
+  it('extracts multiple invoice items into an editable preview, keeps missing batch/expiry empty, saves only on Xaqiiji', async () => {
+    const beforeCount = await Batch.countDocuments({ pharmacyId: pharmA.id });
+    setGeminiFetch(async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                supplier: 'HornPharma',
+                items: [
+                  {
+                    medicineName: 'Doxycycline',
+                    strength: '100mg',
+                    category: 'Kabsul (Capsule)',
+                    batchNo: 'dox-10',
+                    quantity: '15',
+                    expiryDate: '2027-10',
+                    purchasePrice: '1.1',
+                  },
+                  {
+                    medicineName: 'Losartan',
+                    strength: '50mg',
+                    category: 'Kiniini (Tablet)',
+                    batchNo: '', // missing batch must stay empty!
+                    quantity: '20',
+                    expiryDate: '', // missing expiry must stay empty!
+                    purchasePrice: '',
+                  },
+                ],
+              }),
+            }],
+          },
+        }],
+      }),
+    }));
+
+    const form = new FormData();
+    form.append('image', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), 'invoice.png');
+    const prev = await api('/api/imports/invoice/preview', { method: 'POST', token: ownerAToken, body: form });
+    assert.equal(prev.status, 201);
+    assert.equal(prev.data.supplier, 'HornPharma');
+    assert.deepEqual(prev.data.summary, { total: 2, valid: 1, duplicates: 0, invalid: 1 });
+    assert.equal(prev.data.rows[1].batchNo, '');
+    assert.equal(prev.data.rows[1].expiryDate, '');
+    // Nothing written to Batch collection yet!
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
+
+    // Edit missing fields via PATCH /api/imports/:id/rows (cross-pharmacy blocked)
+    const crossEdit = await api(`/api/imports/${prev.data.importId}/rows`, {
+      method: 'PATCH',
+      token: ownerBToken,
+      body: { rows: [] },
+    });
+    assert.equal(crossEdit.status, 404);
+
+    const editedRows = prev.data.rows.map((r, i) => (
+      i === 1 ? { ...r, batchNo: 'LOS-55', expiryDate: '2028-02' } : r
+    ));
+    const upd = await api(`/api/imports/${prev.data.importId}/rows`, {
+      method: 'PATCH',
+      token: ownerAToken,
+      body: { rows: editedRows },
+    });
+    assert.equal(upd.status, 200);
+    assert.deepEqual(upd.data.summary, { total: 2, valid: 2, duplicates: 0, invalid: 0 });
+    assert.equal(upd.data.rows[1].resolvedExpiryDate, '2028-02-29');
+    // Still NOT saved before Xaqiiji!
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
+
+    // Confirm saves both rows + ActionLog
+    const conf = await api(`/api/imports/${prev.data.importId}/confirm`, {
+      method: 'POST',
+      token: ownerAToken,
+      body: { confirm: true },
+    });
+    assert.equal(conf.status, 200);
+    assert.equal(conf.data.inserted, 2);
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount + 2);
+    setGeminiFetch(null);
+  });
+});
