@@ -59,10 +59,11 @@ Notes:
 ## Stock Actions & ActionLog
 | Method | Path | Role | Inputs | Errors |
 |---|---|---|---|---|
-| `POST` | `/api/batches/:id/actions` | `owner`, `employee` | `{ type: 'set_quantity' \| 'finished' \| 'removed', quantity?, note?, confirm: true }` | `400`, `402`, `404` |
+| `POST` | `/api/batches/:id/actions` | `owner`, `employee` | `{ type: 'sold' \| 'set_quantity' \| 'finished' \| 'removed', quantity?, note?, confirm: true }`; `sold` quantity is deducted from this active, non-expired batch | `400`, `402`, `404`, `409` |
 | `GET` | `/api/actions` | `owner`, `employee` | Optional `?batchId=&limit=` | `401`, `403` |
 
 `confirm: true` is required so every state-changing action reflects explicit human confirmation.
+The `sold` action records only units sold and the resulting batch quantity in `ActionLog`; it does not store prices, customers, or revenue.
 
 ## Alerts & Daily Job
 | Method | Path | Role | Inputs | Errors |

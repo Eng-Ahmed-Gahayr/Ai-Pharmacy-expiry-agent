@@ -54,7 +54,7 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
 
   function openAction(batch, type) {
     setModal({ batch, type });
-    setNewQty(String(batch.quantity));
+    setNewQty(type === 'sold' ? '1' : String(batch.quantity));
     setNote('');
     setConfirmed(false);
     setError('');
@@ -70,13 +70,13 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
         method: 'POST',
         body: {
           type: modal.type,
-          quantity: modal.type === 'set_quantity' ? Number(newQty) : undefined,
+          quantity: ['set_quantity', 'sold'].includes(modal.type) ? Number(newQty) : undefined,
           note: note.trim(),
           confirm: true,
         },
       });
       setModal(null);
-      setFlash(SO.batches.actionDone);
+      setFlash(modal.type === 'sold' ? SO.batches.soldDone : SO.batches.actionDone);
       await load();
       if (onChanged) onChanged();
     } catch (err) {
@@ -223,6 +223,15 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
 
               {b.status === 'active' && (
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+                  {!b.isExpired && (
+                    <button
+                      disabled={disabled}
+                      onClick={() => openAction(b, 'sold')}
+                      className="rounded-lg bg-primary/10 hover:bg-primary/15 text-primary font-semibold px-3 py-2 text-sm disabled:opacity-50"
+                    >
+                      {SO.batches.actionSold}
+                    </button>
+                  )}
                   <button
                     disabled={disabled}
                     onClick={() => openAction(b, 'set_quantity')}
@@ -274,7 +283,9 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
             {logs.map(l => (
               <li key={l.id} className="py-2">
                 <div className="font-semibold">
-                  {l.medicineName} ({l.batchNo}) — {l.action}
+                  {l.medicineName} ({l.batchNo}) — {l.type === 'sold'
+                    ? `${SO.batches.soldHistory}: ${l.previousQuantity} → ${l.newQuantity}`
+                    : l.action}
                 </div>
                 <div className="text-xs text-muted">
                   {l.userName} · {new Date(l.createdAt).toLocaleString()} {l.note ? `· ${l.note}` : ''}
@@ -342,6 +353,8 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
               <h3 className="font-bold text-lg">
                 {modal.type === 'set_quantity'
                   ? SO.batches.modalTitleSetQty
+                  : modal.type === 'sold'
+                    ? SO.batches.modalTitleSold
                   : modal.type === 'finished'
                     ? SO.batches.modalTitleFinish
                     : SO.batches.modalTitleRemove}
@@ -353,18 +366,26 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
             <p className="text-sm text-muted">
               {modal.batch.medicineName} — {modal.batch.batchNo} ({modal.batch.quantity} {SO.dashboard.units})
             </p>
-            {modal.type === 'set_quantity' && (
+            {['set_quantity', 'sold'].includes(modal.type) && (
               <div>
-                <label className="block text-sm font-semibold mb-1">{SO.batches.newQtyLabel}</label>
+                <label className="block text-sm font-semibold mb-1">
+                  {modal.type === 'sold' ? SO.batches.soldQuantityLabel : SO.batches.newQtyLabel}
+                </label>
                 <input
                   type="number"
-                  min="0"
+                  min={modal.type === 'sold' ? '1' : '0'}
+                  max={modal.type === 'sold' ? modal.batch.quantity : undefined}
                   step="1"
                   required
                   value={newQty}
                   onChange={e => setNewQty(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base"
                 />
+                {modal.type === 'sold' && (
+                  <p className="mt-1 text-xs text-muted">
+                    {SO.batches.remainingAfterSold}: {Math.max(0, modal.batch.quantity - (Number(newQty) || 0))} {SO.dashboard.units}
+                  </p>
+                )}
               </div>
             )}
             <div>

@@ -295,6 +295,52 @@ async function applyStockAction({ pharmacyId, userId, batchId, type, quantity, n
   let newQty = prevQty;
   let actionLabel = '';
 
+  if (type === 'sold') {
+    const soldQuantity = Number(quantity);
+    if (!Number.isInteger(soldQuantity) || soldQuantity < 1) {
+      return { ok: false, status: 400, error: 'VALIDATION_ERROR', message: 'Tirada la iibiyey waa inay noqotaa tiro dhan oo ka weyn eber.' };
+    }
+    if (batch.status !== 'active') {
+      return { ok: false, status: 400, error: 'BATCH_NOT_ACTIVE', message: 'Batch-kan hadda kayd firfircoon kuma jiro.' };
+    }
+    if (daysLeft(batch.expiryDate, new Date()) < 0) {
+      return { ok: false, status: 400, error: 'EXPIRED_BATCH', message: 'Batch dhacay lagama diiwaangelin karo iib.' };
+    }
+    if (soldQuantity > prevQty) {
+      return { ok: false, status: 400, error: 'INSUFFICIENT_STOCK', message: 'Tirada la iibiyey waxay ka badan tahay tirada batch-ka ku jirta.' };
+    }
+
+    const updated = await Batch.findOneAndUpdate(
+      { _id: batch._id, pharmacyId, status: 'active', quantity: { $gte: soldQuantity } },
+      { $inc: { quantity: -soldQuantity } },
+      { returnDocument: 'after' }
+    );
+    if (!updated) {
+      return { ok: false, status: 409, error: 'STOCK_CHANGED', message: 'Kaydku wuu isbeddelay. Dib u cusboonaysii batch-ka oo mar kale hubi.' };
+    }
+    newQty = updated.quantity;
+    if (newQty === 0) {
+      await Batch.updateOne(
+        { _id: updated._id, pharmacyId, status: 'active', quantity: 0 },
+        { $set: { status: 'finished' } }
+      );
+      updated.status = 'finished';
+    }
+    actionLabel = `sold:${newQty + soldQuantity}->${newQty}`;
+    const log = await ActionLog.create({
+      pharmacyId,
+      userId,
+      batchId: updated._id,
+      action: actionLabel,
+      type: 'sold',
+      previousQuantity: newQty + soldQuantity,
+      newQuantity: newQty,
+      source,
+      note: typeof note === 'string' ? note.trim().slice(0, 300) : '',
+    });
+    return { ok: true, batch: updated, log };
+  }
+
   if (type === 'set_quantity') {
     const parsed = Number(quantity);
     if (!Number.isInteger(parsed) || parsed < 0) {

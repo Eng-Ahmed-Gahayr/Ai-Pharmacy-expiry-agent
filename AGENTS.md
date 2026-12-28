@@ -17,7 +17,7 @@ LLM provider: Gemini API. Read `GEMINI_API_KEY` and `GEMINI_MODEL` from `.env` (
 - Backups use `mongodump`; README explains how.
 - Every database query is scoped by pharmacyId taken from the verified token, never from the request body or the LLM.
 - Never state that a medicine is safe or genuine. Humans confirm every action.
-- No sales, patients, prescriptions or delivery features.
+- No patients, prescriptions or delivery features. S8 is the only sales exception: record sold unit quantity against a selected batch and reduce stock only after `Xaqiiji`; do not store customers, prices, or revenue.
 - UI text in Somali; medicine names as entered; code and comments in English.
 - Secrets only in .env (gitignored). Never print or commit them.
 - Avoid new dependencies; say why before adding one.

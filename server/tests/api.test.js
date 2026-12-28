@@ -2602,3 +2602,83 @@ describe('S6-S7: Pro branches, low-stock alerts, and restock requests', () => {
     assert.equal(requestsB.data.items.some(item => item.id === confirmed.data.requestId), false);
   });
 });
+
+describe('S8: Batch-level sale deductions', () => {
+  it('deducts confirmed sold units from one scoped, non-expired batch and feeds low-stock alerts', async () => {
+    const medicine = await Medicine.create({
+      pharmacyId: pharmA.id,
+      name: 'S8 Sold Units Medicine',
+      strength: '10mg',
+      category: 'Tablet',
+      lowStockThreshold: 2,
+    });
+    const batch = await Batch.create({
+      pharmacyId: pharmA.id,
+      medicineId: medicine._id,
+      batchNo: 'S8-SOLD-1',
+      quantity: 5,
+      expiryDate: new Date('2035-01-31T00:00:00.000Z'),
+      status: 'active',
+    });
+    const expiredBatch = await Batch.create({
+      pharmacyId: pharmA.id,
+      medicineId: medicine._id,
+      batchNo: 'S8-OLD-1',
+      quantity: 20,
+      expiryDate: new Date('2020-01-31T00:00:00.000Z'),
+      status: 'active',
+    });
+
+    const unconfirmed = await api(`/api/batches/${batch._id}/actions`, {
+      method: 'POST', token: ownerAToken,
+      body: { type: 'sold', quantity: 3 },
+    });
+    assert.equal(unconfirmed.status, 400);
+    assert.equal((await Batch.findById(batch._id).lean()).quantity, 5);
+
+    const tooMany = await api(`/api/batches/${batch._id}/actions`, {
+      method: 'POST', token: ownerAToken,
+      body: { type: 'sold', quantity: 6, confirm: true },
+    });
+    assert.equal(tooMany.status, 400);
+    assert.equal(tooMany.data.error, 'INSUFFICIENT_STOCK');
+
+    const expired = await api(`/api/batches/${expiredBatch._id}/actions`, {
+      method: 'POST', token: ownerAToken,
+      body: { type: 'sold', quantity: 1, confirm: true },
+    });
+    assert.equal(expired.status, 400);
+    assert.equal(expired.data.error, 'EXPIRED_BATCH');
+
+    const crossPharmacy = await api(`/api/batches/${batchB1.id}/actions`, {
+      method: 'POST', token: ownerAToken,
+      body: { type: 'sold', quantity: 1, confirm: true },
+    });
+    assert.equal(crossPharmacy.status, 404);
+
+    const sold = await api(`/api/batches/${batch._id}/actions`, {
+      method: 'POST', token: empAToken,
+      body: { type: 'sold', quantity: 3, note: 'Iib tijaabo', confirm: true },
+    });
+    assert.equal(sold.status, 200);
+    assert.equal(sold.data.item.quantity, 2);
+    assert.equal(sold.data.actionLog.type, 'sold');
+    assert.equal(sold.data.actionLog.previousQuantity, 5);
+    assert.equal(sold.data.actionLog.newQuantity, 2);
+
+    const updatedLogs = await api(`/api/actions?batchId=${batch._id}`, { token: ownerAToken });
+    assert.equal(updatedLogs.status, 200);
+    assert.equal(updatedLogs.data.items[0].type, 'sold');
+
+    const alertRun = await runExpiryJob({
+      now: new Date('2026-12-28T12:00:00.000Z'),
+      pharmacyId: pharmA.id,
+      recordJobRun: false,
+      sendEmails: false,
+    });
+    assert.equal(alertRun.ok, true);
+    const stockAlerts = await StockAlert.find({ pharmacyId: pharmA.id, medicineId: medicine._id, active: true }).lean();
+    assert.equal(stockAlerts.length, 1);
+    assert.equal(stockAlerts[0].availableQuantity, 2);
+  });
+});
