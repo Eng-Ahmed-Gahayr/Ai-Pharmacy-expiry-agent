@@ -1,7 +1,192 @@
-import { useEffect, useState, useCallback } from 'react';
-import { Sparkles, CheckCircle2, XCircle, Wrench } from 'lucide-react';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import {
+  Sparkles,
+  CheckCircle2,
+  XCircle,
+  Wrench,
+  Send,
+  Paperclip,
+  Edit3,
+  Trash2,
+  AlertTriangle,
+} from 'lucide-react';
 import { apiRequest } from '../api';
 import { SO } from '../so';
+
+function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const p = draft.payload || {};
+  const [medicineName, setMedicineName] = useState(p.medicineName || draft.medicineName || '');
+  const [strength, setStrength] = useState(p.strength || '');
+  const [category, setCategory] = useState(p.category || '');
+  const [batchNo, setBatchNo] = useState(p.batchNo || draft.batchNo || '');
+  const [quantity, setQuantity] = useState(
+    draft.kind === 'register_batch'
+      ? (p.quantity != null ? String(p.quantity) : '')
+      : (draft.quantity != null ? String(draft.quantity) : '')
+  );
+  const [expiryDate, setExpiryDate] = useState(p.expiryDate || '');
+  const [supplier, setSupplier] = useState(p.supplier || '');
+  const [purchasePrice, setPurchasePrice] = useState(p.purchasePrice != null ? String(p.purchasePrice) : '');
+  const [actionType, setActionType] = useState(draft.type || 'removed');
+  const [note, setNote] = useState(draft.note || '');
+
+  const missing = Array.isArray(draft.missingFields) ? draft.missingFields : [];
+  const canConfirm = !disabled && missing.length === 0;
+
+  async function saveEdit(e) {
+    e.preventDefault();
+    setErr('');
+    setSaving(true);
+    try {
+      const body = draft.kind === 'register_batch'
+        ? {
+          payload: {
+            medicineName: medicineName.trim(),
+            strength: strength.trim(),
+            category: category.trim(),
+            batchNo: batchNo.trim().toUpperCase(),
+            quantity: quantity === '' ? '' : Number(quantity),
+            expiryDate: expiryDate.trim(),
+            supplier: supplier.trim(),
+            purchasePrice: purchasePrice === '' ? '' : Number(purchasePrice),
+          },
+        }
+        : {
+          type: actionType,
+          quantity: actionType === 'set_quantity' ? (quantity === '' ? '' : Number(quantity)) : undefined,
+          note: note.trim(),
+        };
+      const res = await apiRequest(`/agent/proposals/${draft.id}`, { method: 'PATCH', body });
+      setEditing(false);
+      if (onUpdated) onUpdated(res.item);
+    } catch (error) {
+      setErr(error.message || SO.genericError);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="rounded-xl border-2 border-primary/30 bg-slate-50 p-3.5 space-y-2.5 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-bold text-primary">
+          {draft.kind === 'register_batch' ? SO.agent.chatKindRegister : SO.agent.chatKindAction}
+        </span>
+        <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-soon text-soon-text">
+          {SO.agent.chatDraftBadge}
+        </span>
+      </div>
+
+      {missing.length > 0 && (
+        <div className="rounded-lg bg-amber-100 border border-amber-300 text-amber-950 px-2.5 py-2 text-xs flex items-start gap-1.5">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div>
+            <strong>{SO.agent.chatMissingLabel}</strong>{' '}
+            {missing.map(f => SO.agent.chatFieldLabels[f] || f).join(', ')}
+          </div>
+        </div>
+      )}
+
+      {err && <div className="rounded-lg bg-red-50 text-red-900 px-2.5 py-1.5 text-xs">{err}</div>}
+
+      {!editing ? (
+        draft.kind === 'register_batch' ? (
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+            <div><span className="text-muted">{SO.agent.chatFieldLabels.medicineName}:</span> <strong>{p.medicineName || '—'} {p.strength || ''}</strong></div>
+            <div><span className="text-muted">{SO.agent.chatFieldLabels.category}:</span> <strong>{p.category || '—'}</strong></div>
+            <div><span className="text-muted">{SO.agent.chatFieldLabels.batchNo}:</span> <strong>{p.batchNo || '—'}</strong></div>
+            <div><span className="text-muted">{SO.agent.chatFieldLabels.quantity}:</span> <strong>{p.quantity != null ? p.quantity : '—'}</strong></div>
+            <div><span className="text-muted">{SO.agent.chatFieldLabels.expiryDate}:</span> <strong>{p.resolvedExpiryDate || p.expiryDate || '—'}</strong></div>
+            <div><span className="text-muted">{SO.agent.chatFieldLabels.purchasePrice}:</span> <strong>{p.purchasePrice != null ? `$${p.purchasePrice}` : '—'}</strong></div>
+            {p.supplier && <div className="col-span-2"><span className="text-muted">{SO.agent.chatFieldLabels.supplier}:</span> <strong>{p.supplier}</strong></div>}
+          </div>
+        ) : (
+          <div className="text-xs space-y-0.5">
+            <div className="font-bold">{draft.medicineName} ({draft.batchNo})</div>
+            <div>
+              {SO.agent.actionType}: <strong>{SO.agent.chatActionLabels[draft.type] || draft.type}</strong>
+              {draft.type === 'set_quantity' && (
+                <> · {SO.batches.qtyLabel}: <strong>{draft.quantity != null ? draft.quantity : '—'}</strong></>
+              )}
+            </div>
+            {draft.note && <div className="text-muted">{draft.note}</div>}
+          </div>
+        )
+      ) : (
+        <form onSubmit={saveEdit} className="space-y-2">
+          {draft.kind === 'register_batch' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input value={medicineName} onChange={e => setMedicineName(e.target.value)} placeholder={SO.agent.chatFieldLabels.medicineName} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+              <input value={strength} onChange={e => setStrength(e.target.value)} placeholder={SO.addBatch.strengthPlaceholder} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+              <input value={category} onChange={e => setCategory(e.target.value)} placeholder={SO.agent.chatFieldLabels.category} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+              <input value={batchNo} onChange={e => setBatchNo(e.target.value.toUpperCase())} placeholder={SO.agent.chatFieldLabels.batchNo} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm uppercase" />
+              <input type="number" min="0" step="1" value={quantity} onChange={e => setQuantity(e.target.value)} placeholder={SO.agent.chatFieldLabels.quantity} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+              <input value={expiryDate} onChange={e => setExpiryDate(e.target.value)} placeholder="YYYY-MM / YYYY-MM-DD" className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+              <input value={supplier} onChange={e => setSupplier(e.target.value)} placeholder={SO.addBatch.supplier} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+              <input type="number" min="0" step="0.01" value={purchasePrice} onChange={e => setPurchasePrice(e.target.value)} placeholder={SO.addBatch.purchasePrice} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <select value={actionType} onChange={e => setActionType(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm">
+                <option value="set_quantity">{SO.agent.chatActionLabels.set_quantity}</option>
+                <option value="finished">{SO.agent.chatActionLabels.finished}</option>
+                <option value="removed">{SO.agent.chatActionLabels.removed}</option>
+              </select>
+              {actionType === 'set_quantity' && (
+                <input type="number" min="0" step="1" value={quantity} onChange={e => setQuantity(e.target.value)} placeholder={SO.batches.newQtyLabel} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+              )}
+              <input value={note} onChange={e => setNote(e.target.value)} placeholder={SO.batches.noteLabel} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+            </div>
+          )}
+          <div className="flex gap-2">
+            <button type="submit" disabled={saving || disabled} className="rounded-lg bg-primary text-white font-semibold px-3 py-1.5 text-sm disabled:opacity-50">
+              {saving ? SO.saving : SO.agent.chatSaveDraft}
+            </button>
+            <button type="button" onClick={() => setEditing(false)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold">
+              {SO.cancel}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {!editing && (
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            disabled={!canConfirm}
+            onClick={() => onConfirm(draft)}
+            className="inline-flex items-center gap-1 rounded-lg bg-primary text-white font-bold px-3.5 py-2 text-sm disabled:opacity-50"
+          >
+            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+            <span>{SO.agent.chatConfirmButton}</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => setEditing(true)}
+            className="inline-flex items-center gap-1 rounded-lg bg-white border border-slate-300 text-ink font-semibold px-3.5 py-2 text-sm disabled:opacity-50"
+          >
+            <Edit3 className="h-4 w-4" aria-hidden="true" />
+            <span>{SO.agent.chatEditButton}</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onCancel(draft.id)}
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-200 text-ink font-semibold px-3.5 py-2 text-sm disabled:opacity-50"
+          >
+            <XCircle className="h-4 w-4" aria-hidden="true" />
+            <span>{SO.agent.chatCancelDraft}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function AgentPage({ disabled, onChanged }) {
   const [summary, setSummary] = useState(null);
@@ -10,6 +195,14 @@ export default function AgentPage({ disabled, onChanged }) {
   const [batches, setBatches] = useState([]);
   const [proposals, setProposals] = useState([]);
 
+  // Chat state (A4/A5)
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState('');
+  const [photo, setPhoto] = useState(null);
+  const [sending, setSending] = useState(false);
+  const chatEndRef = useRef(null);
+
+  // Manual fallback proposal form state (A3)
   const [batchId, setBatchId] = useState('');
   const [type, setType] = useState('removed');
   const [quantity, setQuantity] = useState('0');
@@ -36,6 +229,68 @@ export default function AgentPage({ disabled, onChanged }) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, sending]);
+
+  async function sendChatMessage(overrideText) {
+    const text = (overrideText !== undefined ? overrideText : input).trim();
+    if ((!text && !photo) || sending) return;
+
+    setError('');
+    setMsg('');
+    const attached = photo;
+    const historyForApi = messages
+      .filter(m => m.text)
+      .slice(-10)
+      .map(m => ({ role: m.role, text: m.text }));
+
+    setMessages(prev => [
+      ...prev,
+      { role: 'user', text: text || (attached ? `[${attached.name}]` : ''), photoName: attached?.name || '' },
+    ]);
+    if (overrideText === undefined) setInput('');
+    setPhoto(null);
+    setSending(true);
+
+    try {
+      let res;
+      if (attached) {
+        const form = new FormData();
+        form.append('message', text);
+        form.append('messages', JSON.stringify(historyForApi));
+        form.append('image', attached);
+        res = await apiRequest('/agent/chat', { method: 'POST', body: form, isFormData: true });
+      } else {
+        res = await apiRequest('/agent/chat', {
+          method: 'POST',
+          body: { message: text, messages: historyForApi },
+        });
+      }
+
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'model',
+          text: res.reply || SO.genericError,
+          failed: !res.ok,
+          reason: res.reason || null,
+          draftIds: (res.drafts || []).map(d => d.id),
+        },
+      ]);
+      if (res.drafts && res.drafts.length > 0) {
+        await load();
+      }
+    } catch (err) {
+      setMessages(prev => [
+        ...prev,
+        { role: 'model', text: err.message || SO.agent.chatDraftNotConfigured, failed: true },
+      ]);
+    } finally {
+      setSending(false);
+    }
+  }
 
   async function runSummary() {
     setError('');
@@ -81,12 +336,12 @@ export default function AgentPage({ disabled, onChanged }) {
     }
   }
 
-  async function confirmProposal(id) {
+  async function confirmProposal(draft) {
     setError('');
     setMsg('');
     try {
-      await apiRequest(`/agent/proposals/${id}/confirm`, { method: 'POST', body: { confirm: true } });
-      setMsg(SO.agent.proposalConfirmed);
+      await apiRequest(`/agent/proposals/${draft.id}/confirm`, { method: 'POST', body: { confirm: true } });
+      setMsg(draft.kind === 'register_batch' ? SO.agent.chatDraftConfirmedRegister : SO.agent.proposalConfirmed);
       await load();
       if (onChanged) onChanged();
     } catch (err) {
@@ -106,6 +361,13 @@ export default function AgentPage({ disabled, onChanged }) {
     }
   }
 
+  async function handleDraftUpdated() {
+    setMsg(SO.agent.chatDraftUpdated);
+    await load();
+  }
+
+  const proposalById = new Map(proposals.map(p => [p.id, p]));
+
   return (
     <div className="space-y-4">
       <div>
@@ -116,8 +378,185 @@ export default function AgentPage({ disabled, onChanged }) {
         <p className="text-xs text-muted mt-1">{SO.agent.safetyNote}</p>
       </div>
 
-      {msg && <div role="status" className="rounded-xl bg-green-50 text-green-900 p-3 text-sm">{msg}</div>}
-      {error && <div role="alert" className="rounded-xl bg-red-50 text-red-900 p-3 text-sm">{error}</div>}
+      {msg && <div role="status" className="rounded-xl bg-green-50 border border-green-200 text-green-900 p-3 text-sm">{msg}</div>}
+      {error && <div role="alert" className="rounded-xl bg-red-50 border border-red-200 text-red-900 p-3 text-sm">{error}</div>}
+
+      {/* A4/A5 Kaaliye Somali Chat Box */}
+      <div className="bg-card rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-sm">{SO.agent.chatTitle}</h3>
+            {!geminiConfigured && <p className="text-xs text-muted">{SO.notConfigured}</p>}
+          </div>
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setMessages([])}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-muted hover:text-ink px-2 py-1 min-h-[34px]"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{SO.agent.chatClear}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="p-4 space-y-3 max-h-[420px] overflow-y-auto bg-canvas/50">
+          {messages.length === 0 ? (
+            <div className="space-y-3">
+              <p className="text-sm text-muted">{SO.agent.chatEmpty}</p>
+              <div className="flex flex-wrap gap-2">
+                {[SO.agent.chatQuick1, SO.agent.chatQuick2, SO.agent.chatQuick3].map(q => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => sendChatMessage(q)}
+                    className="rounded-full bg-white border border-slate-300 px-3 py-1.5 text-xs font-semibold text-ink hover:border-primary min-h-[36px]"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((m, idx) => (
+              <div key={idx} className="space-y-2">
+                <div className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <div
+                    className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-line ${
+                      m.role === 'user'
+                        ? 'bg-primary text-white rounded-br-sm'
+                        : m.failed
+                          ? 'bg-amber-50 border border-amber-300 text-amber-950 rounded-bl-sm'
+                          : 'bg-white border border-slate-200 text-ink rounded-bl-sm'
+                    }`}
+                  >
+                    {m.photoName && (
+                      <div className="text-xs opacity-85 mb-1 flex items-center gap-1">
+                        <Paperclip className="h-3 w-3" aria-hidden="true" />
+                        <span>{m.photoName}</span>
+                      </div>
+                    )}
+                    {m.text}
+                  </div>
+                </div>
+                {Array.isArray(m.draftIds) && m.draftIds.map(id => {
+                  const d = proposalById.get(id);
+                  if (!d) return null;
+                  return (
+                    <DraftCard
+                      key={d.id}
+                      draft={d}
+                      disabled={disabled}
+                      onConfirm={confirmProposal}
+                      onCancel={cancelProposal}
+                      onUpdated={handleDraftUpdated}
+                    />
+                  );
+                })}
+              </div>
+            ))
+          )}
+          {sending && (
+            <div className="text-xs text-muted italic">{SO.agent.chatSending}</div>
+          )}
+          <div ref={chatEndRef} />
+        </div>
+
+        <form
+          onSubmit={e => { e.preventDefault(); sendChatMessage(); }}
+          className="p-3 border-t border-slate-100 bg-white space-y-2"
+        >
+          {photo && (
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-100 px-3 py-1.5 text-xs">
+              <span className="truncate font-semibold">{photo.name}</span>
+              <button
+                type="button"
+                onClick={() => setPhoto(null)}
+                className="text-expired font-semibold min-h-0"
+              >
+                {SO.agent.chatRemovePhoto}
+              </button>
+            </div>
+          )}
+          <div className="flex items-end gap-2">
+            <label
+              title={SO.agent.chatAttachPhoto}
+              className="shrink-0 inline-flex items-center justify-center rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-ink h-[46px] w-[46px] cursor-pointer"
+            >
+              <Paperclip className="h-5 w-5" aria-hidden="true" />
+              <span className="sr-only">{SO.agent.chatAttachPhoto}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                className="sr-only"
+                onChange={e => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) setPhoto(f);
+                }}
+              />
+            </label>
+            <input
+              type="text"
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              placeholder={SO.agent.chatPlaceholder}
+              className="flex-1 rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+            />
+            <button
+              type="submit"
+              disabled={sending || (!input.trim() && !photo)}
+              className="shrink-0 inline-flex items-center justify-center gap-1 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold px-4 h-[46px] text-sm disabled:opacity-50"
+            >
+              <Send className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">{SO.agent.chatSend}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* Pending draft cards (A3/A5) */}
+      <div className="bg-card rounded-2xl p-4 border border-slate-200 space-y-3">
+        <h3 className="font-bold text-sm">{SO.agent.proposalsTitle}</h3>
+        {proposals.length === 0 ? (
+          <p className="text-sm text-muted">{SO.agent.noProposals}</p>
+        ) : (
+          <div className="space-y-2.5">
+            {proposals.map(p => (
+              <DraftCard
+                key={p.id}
+                draft={p}
+                disabled={disabled}
+                onConfirm={confirmProposal}
+                onCancel={cancelProposal}
+                onUpdated={handleDraftUpdated}
+              />
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={createProposal} className="pt-3 border-t border-slate-100 space-y-2.5">
+          <h4 className="font-semibold text-xs text-muted">{SO.agent.createProposalTitle}</h4>
+          <select disabled={disabled} value={batchId} onChange={e => setBatchId(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+            {batches.map(b => (
+              <option key={b.id} value={b.id}>{b.medicineName} ({b.batchNo}) — {b.quantity}</option>
+            ))}
+          </select>
+          <select disabled={disabled} value={type} onChange={e => setType(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+            <option value="removed">{SO.batches.actionRemove}</option>
+            <option value="finished">{SO.batches.actionFinish}</option>
+            <option value="set_quantity">{SO.batches.actionSetQty}</option>
+          </select>
+          {type === 'set_quantity' && (
+            <input type="number" min="0" step="1" disabled={disabled} value={quantity} onChange={e => setQuantity(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          )}
+          <input type="text" disabled={disabled} placeholder={SO.batches.noteLabel} value={note} onChange={e => setNote(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          <button type="submit" disabled={disabled || !batchId} className="rounded-xl bg-slate-800 text-white font-semibold px-4 py-2 text-sm disabled:opacity-50">
+            {SO.agent.proposeButton}
+          </button>
+        </form>
+      </div>
 
       {/* Daily Somali Summary (A2) */}
       <div className="bg-card rounded-2xl p-4 border border-slate-200 space-y-3">
@@ -153,65 +592,6 @@ export default function AgentPage({ disabled, onChanged }) {
             {JSON.stringify(toolResult, null, 2)}
           </pre>
         )}
-      </div>
-
-      {/* Confirmed proposals (A3) */}
-      <div className="bg-card rounded-2xl p-4 border border-slate-200 space-y-3">
-        <h3 className="font-bold text-sm">{SO.agent.proposalsTitle}</h3>
-        {proposals.length === 0 ? (
-          <p className="text-sm text-muted">{SO.agent.noProposals}</p>
-        ) : (
-          <div className="space-y-2">
-            {proposals.map(p => (
-              <div key={p.id} className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-sm">
-                <div>
-                  <div className="font-bold">{p.medicineName} ({p.batchNo}) — {p.type}</div>
-                  {p.quantity != null && <div className="text-xs text-muted">{SO.batches.qtyLabel}: {p.quantity}</div>}
-                  {p.note && <div className="text-xs text-muted">{p.note}</div>}
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    disabled={disabled}
-                    onClick={() => confirmProposal(p.id)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-primary text-white font-semibold px-3 py-1.5 disabled:opacity-50"
-                  >
-                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                    <span>{SO.confirm}</span>
-                  </button>
-                  <button
-                    disabled={disabled}
-                    onClick={() => cancelProposal(p.id)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 text-ink font-semibold px-3 py-1.5 disabled:opacity-50"
-                  >
-                    <XCircle className="h-4 w-4" aria-hidden="true" />
-                    <span>{SO.cancel}</span>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <form onSubmit={createProposal} className="pt-3 border-t border-slate-100 space-y-2.5">
-          <h4 className="font-semibold text-xs text-muted">{SO.agent.createProposalTitle}</h4>
-          <select disabled={disabled} value={batchId} onChange={e => setBatchId(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-            {batches.map(b => (
-              <option key={b.id} value={b.id}>{b.medicineName} ({b.batchNo}) — {b.quantity}</option>
-            ))}
-          </select>
-          <select disabled={disabled} value={type} onChange={e => setType(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-            <option value="removed">{SO.batches.actionRemove}</option>
-            <option value="finished">{SO.batches.actionFinish}</option>
-            <option value="set_quantity">{SO.batches.actionSetQty}</option>
-          </select>
-          {type === 'set_quantity' && (
-            <input type="number" min="0" step="1" disabled={disabled} value={quantity} onChange={e => setQuantity(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          )}
-          <input type="text" disabled={disabled} placeholder={SO.batches.noteLabel} value={note} onChange={e => setNote(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          <button type="submit" disabled={disabled || !batchId} className="rounded-xl bg-slate-800 text-white font-semibold px-4 py-2 text-sm disabled:opacity-50">
-            {SO.agent.proposeButton}
-          </button>
-        </form>
       </div>
     </div>
   );

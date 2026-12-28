@@ -1,5 +1,5 @@
 const { Medicine, Batch, ActionLog } = require('../models');
-const { daysLeft, level, statusBucket, formatUtcDate, mogadishuDateKey } = require('../expiry');
+const { parseExpiry, daysLeft, level, statusBucket, formatUtcDate, mogadishuDateKey } = require('../expiry');
 
 function enrichBatch(batchDoc, medById, thresholds, now = new Date()) {
   const med = medById.get(String(batchDoc.medicineId));
@@ -80,7 +80,146 @@ function summarizeBatches(items, now = new Date()) {
   };
 }
 
-// Shared deterministic stock action execution (used by direct actions B4 and confirmed agent proposals A3).
+function validateRegisterInput(input = {}) {
+  const medicineName = String(input.medicineName || '').trim();
+  const category = String(input.category || '').trim();
+  const strength = String(input.strength || '').trim();
+  const batchNo = String(input.batchNo || '').trim().toUpperCase();
+  const supplier = String(input.supplier || '').trim();
+  const expiryRaw = String(input.expiryDate || '').trim();
+  const expiryDate = expiryRaw ? parseExpiry(expiryRaw) : null;
+
+  const missingFields = [];
+  if (!medicineName) missingFields.push('medicineName');
+  if (!category) missingFields.push('category');
+  if (!batchNo) missingFields.push('batchNo');
+
+  let quantity = null;
+  if (input.quantity !== undefined && input.quantity !== null && input.quantity !== '') {
+    const q = Number(input.quantity);
+    if (Number.isInteger(q) && q >= 0) quantity = q;
+    else missingFields.push('quantity');
+  } else {
+    missingFields.push('quantity');
+  }
+
+  let normalizedExpiry = '';
+  if (expiryDate) {
+    normalizedExpiry = /^\d{4}-\d{2}$/.test(expiryRaw) ? expiryRaw : formatUtcDate(expiryDate);
+  } else {
+    missingFields.push('expiryDate');
+  }
+
+  let purchasePrice = null;
+  let priceError = false;
+  if (input.purchasePrice !== undefined && input.purchasePrice !== null && input.purchasePrice !== '') {
+    const p = Number(input.purchasePrice);
+    if (Number.isFinite(p) && p >= 0) purchasePrice = p;
+    else priceError = true;
+  }
+
+  return {
+    draft: {
+      medicineName,
+      strength,
+      category,
+      batchNo,
+      quantity,
+      expiryDate: normalizedExpiry,
+      resolvedExpiryDate: expiryDate ? formatUtcDate(expiryDate) : '',
+      supplier,
+      purchasePrice,
+    },
+    expiryDate,
+    missingFields,
+    priceError,
+  };
+}
+
+// Shared batch registration logic reused by POST /api/batches and confirmed A5 chat drafts.
+async function createBatchRecord({ pharmacyId, pharmacy, userId, input, source = 'user', logAction = false }) {
+  const checked = validateRegisterInput(input);
+  const { draft, expiryDate, priceError } = checked;
+
+  if (priceError) {
+    return { ok: false, status: 400, error: 'VALIDATION_ERROR', message: 'Purchase price must be 0 or greater' };
+  }
+  if (!draft.medicineName || !draft.category || !draft.batchNo) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'VALIDATION_ERROR',
+      message: 'medicineName, category, and batchNo are required',
+    };
+  }
+  if (draft.quantity === null) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'VALIDATION_ERROR',
+      message: 'quantity must be a non-negative integer',
+    };
+  }
+  if (!expiryDate) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'INVALID_EXPIRY',
+      message: 'expiryDate must be YYYY-MM or YYYY-MM-DD',
+    };
+  }
+
+  let med = await Medicine.findOne({
+    pharmacyId,
+    name: draft.medicineName,
+    strength: draft.strength,
+  }).collation({ locale: 'en', strength: 2 });
+
+  if (!med) {
+    med = await Medicine.create({
+      pharmacyId,
+      name: draft.medicineName, // stored exactly as entered
+      strength: draft.strength,
+      category: draft.category,
+    });
+  }
+
+  const batch = await Batch.create({
+    pharmacyId,
+    medicineId: med._id,
+    batchNo: draft.batchNo,
+    quantity: draft.quantity,
+    expiryDate,
+    supplier: draft.supplier,
+    purchasePrice: draft.purchasePrice === null ? undefined : draft.purchasePrice,
+    status: draft.quantity === 0 ? 'finished' : 'active',
+  });
+
+  let log = null;
+  if (logAction) {
+    log = await ActionLog.create({
+      pharmacyId,
+      userId,
+      batchId: batch._id,
+      action: `register_batch:0->${draft.quantity}`,
+      type: 'register_batch',
+      previousQuantity: 0,
+      newQuantity: draft.quantity,
+      source,
+      note: draft.supplier ? `Keene: ${draft.supplier}` : '',
+    });
+  }
+
+  const medById = new Map([[String(med._id), med.toObject()]]);
+  return {
+    ok: true,
+    item: enrichBatch(batch.toObject(), medById, pharmacy?.thresholds),
+    batch,
+    log,
+  };
+}
+
+// Shared deterministic stock action execution (used by direct actions B4 and confirmed agent proposals A3/A5).
 async function applyStockAction({ pharmacyId, userId, batchId, type, quantity, note, source = 'user' }) {
   const batch = await Batch.findOne({ _id: batchId, pharmacyId });
   if (!batch) {
@@ -173,6 +312,8 @@ module.exports = {
   enrichBatch,
   getEnrichedBatches,
   summarizeBatches,
+  validateRegisterInput,
+  createBatchRecord,
   applyStockAction,
   escapeRegex,
   isValidEmail,

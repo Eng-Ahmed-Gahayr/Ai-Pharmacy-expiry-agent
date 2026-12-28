@@ -86,8 +86,10 @@ Returns deterministic `items`, `valueAtRisk`, `missingPrice`, `totalQuantity`, `
 | `POST` | `/api/agent/tools/report` | `owner`, `employee` | `{ level?, from?, to?, category?, supplier? }` (read-only) | `401`, `403` |
 | `GET` | `/api/agent/summary` | `owner`, `employee` | — (returns latest daily Somali summary and status: `gemini`, `template`, `not_configured`, or `rate_limited`) | `401`, `403` |
 | `POST` | `/api/agent/summary/generate` | `owner` | — (generates or falls back without breaking alerts) | `401`, `402`, `403` |
+| `POST` | `/api/agent/chat` | `owner`, `employee` | JSON `{ message, messages? }` or `multipart/form-data` (`message`, `messages?`, `image`). Answers from read-only tools only; creates pending draft cards (`register_batch` / `stock_action`) without saving. Refuses user/password/delete tools. Returns graceful `ok: false` when Gemini is unconfigured/rate-limited. | `400`, `401`, `403` |
 | `POST` | `/api/agent/proposals` | `owner`, `employee` | `{ batchId, type: 'set_quantity' \| 'finished' \| 'removed', quantity?, note? }` (creates pending proposal; never modifies stock!) | `400`, `402`, `404` |
 | `GET` | `/api/agent/proposals` | `owner`, `employee` | — (lists pending proposals for own pharmacy) | `401`, `403` |
-| `POST` | `/api/agent/proposals/:id/confirm` | `owner`, `employee` | `{ confirm: true }` (executes stored proposal & writes `ActionLog`) | `400`, `402`, `404`, `409` |
+| `PATCH` | `/api/agent/proposals/:id` | `owner`, `employee` | `{ payload? }` (for `register_batch`) or `{ type?, quantity?, note? }` (for `stock_action`). Edits pending draft without saving. | `400`, `402`, `404` |
+| `POST` | `/api/agent/proposals/:id/confirm` | `owner`, `employee` | `{ confirm: true }` (executes stored proposal through `createBatchRecord` or `applyStockAction` & writes `ActionLog`) | `400`, `402`, `404`, `409` |
 | `POST` | `/api/agent/proposals/:id/cancel` | `owner`, `employee` | — | `402`, `404` |
 | `POST` | `/api/scan` | `owner`, `employee` | `multipart/form-data` with `image` file (`jpeg`/`png`/`webp`, max 5 MB). Returns draft fields only; unclear fields are empty `""` / `null`. Never writes to DB. | `400`, `401`, `429`, `503` |

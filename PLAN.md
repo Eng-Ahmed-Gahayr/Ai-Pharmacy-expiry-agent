@@ -46,6 +46,8 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] A1 Agent tools (read only): expiring batches, action history, report
 - [x] A2 Daily Somali summary (Gemini API: `GEMINI_API_KEY`, `GEMINI_MODEL` default `gemini-3.5-flash-lite`; check official docs before writing the call); normal alerts still go out if the LLM fails or hits rate limits
 - [x] A3 Agent actions and follow-ups, only after user confirms
+- [x] A4 Kaaliye chat box (Somali UI, message history, optional photo upload)
+- [x] A5 Kaaliye chat does daily work in Somali using tool results only; draft cards (`Xaqiiji` / `Beddel` / `Ka noqo`) for batch registration and stock actions; no user/password/delete actions; fallback when Gemini fails or hits rate limits
 - [x] S1 Photo scan; user confirms before saving, unclear fields stay empty
 
 ## 4. Testing (also after every task above)

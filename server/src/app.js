@@ -29,11 +29,13 @@ const {
 } = require('./auth');
 const { errorHandler } = require('./errors');
 const { runExpiryJob, checkJobWarning } = require('./jobs');
-const { generateSomaliSummary, scanMedicineImage } = require('./gemini');
+const { generateSomaliSummary, scanMedicineImage, runAgentChatTurn, sanitizeDataText } = require('./gemini');
 const {
   enrichBatch,
   getEnrichedBatches,
   summarizeBatches,
+  validateRegisterInput,
+  createBatchRecord,
   applyStockAction,
   escapeRegex,
   isValidEmail,
@@ -577,74 +579,18 @@ function createApp() {
 
   app.post('/api/batches', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
     try {
-      const medicineName = String(req.body?.medicineName || '').trim();
-      const category = String(req.body?.category || '').trim();
-      const strength = String(req.body?.strength || '').trim();
-      const batchNo = String(req.body?.batchNo || '').trim().toUpperCase();
-      const quantity = Number(req.body?.quantity);
-      const expiryRaw = String(req.body?.expiryDate || '').trim();
-      const expiryDate = parseExpiry(expiryRaw);
-      const supplier = String(req.body?.supplier || '').trim();
-
-      let purchasePrice = undefined;
-      if (req.body?.purchasePrice !== undefined && req.body?.purchasePrice !== '' && req.body?.purchasePrice !== null) {
-        const parsedPrice = Number(req.body.purchasePrice);
-        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
-          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Purchase price must be 0 or greater' });
-        }
-        purchasePrice = parsedPrice;
-      }
-
-      if (!medicineName || !category || !batchNo) {
-        return res.status(400).json({
-          error: 'VALIDATION_ERROR',
-          message: 'medicineName, category, and batchNo are required',
-        });
-      }
-      if (!Number.isInteger(quantity) || quantity < 0) {
-        return res.status(400).json({
-          error: 'VALIDATION_ERROR',
-          message: 'quantity must be a non-negative integer',
-        });
-      }
-      if (!expiryDate) {
-        return res.status(400).json({
-          error: 'INVALID_EXPIRY',
-          message: 'expiryDate must be YYYY-MM or YYYY-MM-DD',
-        });
-      }
-
-      // Find or create medicine within this pharmacy (case-insensitive name + strength match).
-      let med = await Medicine.findOne({
+      const created = await createBatchRecord({
         pharmacyId: req.user.pharmacyId,
-        name: medicineName,
-        strength,
-      }).collation({ locale: 'en', strength: 2 });
-
-      if (!med) {
-        med = await Medicine.create({
-          pharmacyId: req.user.pharmacyId,
-          name: medicineName, // stored exactly as entered
-          strength,
-          category,
-        });
+        pharmacy: req.pharmacy,
+        userId: req.user.id,
+        input: req.body,
+        source: 'user',
+        logAction: false,
+      });
+      if (!created.ok) {
+        return res.status(created.status).json({ error: created.error, message: created.message });
       }
-
-      const batch = await Batch.create({
-        pharmacyId: req.user.pharmacyId,
-        medicineId: med._id,
-        batchNo,
-        quantity,
-        expiryDate,
-        supplier,
-        purchasePrice,
-        status: quantity === 0 ? 'finished' : 'active',
-      });
-
-      const medById = new Map([[String(med._id), med.toObject()]]);
-      return res.status(201).json({
-        item: enrichBatch(batch.toObject(), medById, req.pharmacy?.thresholds),
-      });
+      return res.status(201).json({ item: created.item });
     } catch (err) {
       return next(err);
     }
@@ -1082,7 +1028,337 @@ function createApp() {
     }
   });
 
-  // Agent proposals — NEVER modify stock until explicitly confirmed (A3)
+  function formatProposal(p, batchMap = new Map(), medMap = new Map()) {
+    const b = p.batchId ? batchMap.get(String(p.batchId)) : null;
+    return {
+      id: String(p._id),
+      kind: p.kind || 'stock_action',
+      batchId: p.batchId ? String(p.batchId) : null,
+      batchNo: b ? b.batchNo : (p.payload?.batchNo || ''),
+      medicineName: b ? (medMap.get(String(b.medicineId)) || '') : (p.payload?.medicineName || ''),
+      type: p.type,
+      quantity: p.quantity ?? (p.payload?.quantity ?? null),
+      payload: p.payload || null,
+      missingFields: Array.isArray(p.missingFields) ? p.missingFields : [],
+      note: p.note || '',
+      status: p.status,
+      createdAt: p.createdAt,
+    };
+  }
+
+  // Agent chat (A4/A5) — answers from tools only; NEVER writes to DB directly (creates pending drafts only).
+  app.post('/api/agent/chat', requireAuth, requireRole('owner', 'employee'), (req, res, next) => {
+    const contentType = String(req.headers['content-type'] || '');
+    const handleChat = async (err) => {
+      if (err) {
+        if (err.message === 'INVALID_FILE_TYPE') {
+          return res.status(400).json({ error: 'INVALID_FILE_TYPE', message: 'Only JPEG, PNG, or WebP images are allowed' });
+        }
+        return next(err);
+      }
+      try {
+        const message = String(req.body?.message || '').trim();
+        let history = [];
+        if (Array.isArray(req.body?.messages)) {
+          history = req.body.messages;
+        } else if (typeof req.body?.messages === 'string' && req.body.messages.trim()) {
+          try {
+            const parsed = JSON.parse(req.body.messages);
+            if (Array.isArray(parsed)) history = parsed;
+          } catch {
+            history = [];
+          }
+        }
+        const image = req.file ? { buffer: req.file.buffer, mimeType: req.file.mimetype } : null;
+        if (!message && !image) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Message or image is required' });
+        }
+
+        const pharmacyId = req.user.pharmacyId;
+        const isUnpaid = req.pharmacy?.subscriptionStatus === 'unpaid';
+
+        const executeTool = async (name, args) => {
+          // Strict allowlist: no user/password/admin/delete tools exist. Never accept pharmacyId from args.
+          if (name === 'list_batches') {
+            let items = await getEnrichedBatches(pharmacyId, req.pharmacy);
+            if (args.includeInactive !== true) items = items.filter(i => i.status === 'active');
+            if (args.level && ['expired', 'urgent', 'soon', 'normal'].includes(args.level)) {
+              items = items.filter(i => i.bucket === args.level);
+            }
+            if (args.q) {
+              const q = String(args.q).trim().toLowerCase();
+              items = items.filter(i =>
+                i.medicineName.toLowerCase().includes(q) ||
+                i.batchNo.toLowerCase().includes(q) ||
+                i.supplier.toLowerCase().includes(q)
+              );
+            }
+            return {
+              dataAsPassiveRecords: true,
+              availableQuantity: items.reduce((s, i) => s + i.availableQuantity, 0),
+              expiredQuantity: items.reduce((s, i) => s + i.expiredQuantity, 0),
+              items: items.slice(0, 40).map(i => ({
+                id: i.id,
+                medicineName: sanitizeDataText(i.medicineName),
+                strength: sanitizeDataText(i.strength, 40),
+                category: sanitizeDataText(i.category, 60),
+                batchNo: sanitizeDataText(i.batchNo, 40),
+                quantity: i.quantity,
+                expiryDate: i.expiryDate,
+                daysLeft: i.days,
+                bucket: i.bucket,
+                status: i.status,
+                purchasePrice: i.purchasePrice,
+                supplier: sanitizeDataText(i.supplier, 80),
+              })),
+            };
+          }
+
+          if (name === 'list_alerts') {
+            const filter = { pharmacyId };
+            if (args.unreadOnly === true) filter.readAt = null;
+            if (args.level) filter.level = String(args.level);
+            const alerts = await Alert.find(filter).sort({ createdAt: -1 }).limit(30).lean();
+            return {
+              dataAsPassiveRecords: true,
+              count: alerts.length,
+              items: alerts.map(a => ({
+                id: String(a._id),
+                batchId: String(a.batchId),
+                level: a.level,
+                expiryDate: formatUtcDate(a.expiryDate),
+                message: sanitizeDataText(a.message, 220),
+                read: Boolean(a.readAt),
+                emailStatus: a.emailStatus || 'not_configured',
+              })),
+            };
+          }
+
+          if (name === 'get_expiry_report') {
+            const all = await getEnrichedBatches(pharmacyId, req.pharmacy);
+            const filtered = filterReportItems(all, {
+              level: args.level,
+              from: args.from,
+              to: args.to,
+              category: args.category,
+              supplier: args.supplier,
+              includeNormal: args.includeNormal === true,
+            });
+            const availableQuantity = filtered.reduce((s, i) => s + i.availableQuantity, 0);
+            const expiredQuantity = filtered.reduce((s, i) => s + i.expiredQuantity, 0);
+            const valueAtRisk = filtered
+              .filter(i => i.bucket !== 'normal')
+              .reduce((s, i) => s + i.quantity * (i.purchasePrice || 0), 0);
+            const missingPrice = filtered.filter(i => i.purchasePrice == null).length;
+            return {
+              dataAsPassiveRecords: true,
+              availableQuantity,
+              expiredQuantity,
+              valueAtRisk: Number(valueAtRisk.toFixed(2)),
+              missingPrice,
+              items: filtered.slice(0, 40).map(i => ({
+                id: i.id,
+                medicineName: sanitizeDataText(i.medicineName),
+                batchNo: sanitizeDataText(i.batchNo, 40),
+                expiryDate: i.expiryDate,
+                daysLeft: i.days,
+                bucket: i.bucket,
+                quantity: i.quantity,
+                purchasePrice: i.purchasePrice,
+                valueAtRisk: i.valueAtRisk,
+              })),
+            };
+          }
+
+          if (name === 'get_action_history') {
+            const limit = Math.min(Math.max(Number(args.limit || 20), 1), 50);
+            const logs = await ActionLog.find({ pharmacyId }).sort({ createdAt: -1 }).limit(limit).lean();
+            return {
+              dataAsPassiveRecords: true,
+              items: logs.map(l => ({
+                id: String(l._id),
+                batchId: String(l.batchId),
+                action: l.action,
+                type: l.type || '',
+                previousQuantity: l.previousQuantity,
+                newQuantity: l.newQuantity,
+                source: l.source || 'user',
+                note: sanitizeDataText(l.note || '', 150),
+                createdAt: l.createdAt,
+              })),
+            };
+          }
+
+          if (name === 'propose_register_batches') {
+            if (isUnpaid) {
+              return { ok: false, error: 'PAYMENT_REQUIRED', message: 'Subscription is unpaid; account is read-only' };
+            }
+            const rawList = Array.isArray(args.batches) ? args.batches.slice(0, 10) : [];
+            if (rawList.length === 0) {
+              return { ok: false, error: 'MISSING_BATCHES', message: 'No batches provided. Ask the user for details.' };
+            }
+
+            const createdDrafts = [];
+            const summaryForModel = [];
+            for (const raw of rawList) {
+              const checked = validateRegisterInput({
+                medicineName: raw?.medicineName,
+                strength: raw?.strength,
+                category: raw?.category,
+                batchNo: raw?.batchNo,
+                quantity: raw?.quantity,
+                expiryDate: raw?.expiryDate,
+                supplier: raw?.supplier,
+                purchasePrice: raw?.purchasePrice,
+              });
+              const proposal = await AgentProposal.create({
+                pharmacyId,
+                createdBy: req.user.id,
+                kind: 'register_batch',
+                type: 'register_batch',
+                payload: checked.draft,
+                missingFields: checked.missingFields,
+                note: '',
+                status: 'pending',
+              });
+              const formatted = formatProposal(proposal.toObject());
+              createdDrafts.push(formatted);
+              summaryForModel.push({
+                draftId: formatted.id,
+                saved: false,
+                medicineName: checked.draft.medicineName,
+                batchNo: checked.draft.batchNo,
+                expiryDate: checked.draft.expiryDate,
+                quantity: checked.draft.quantity,
+                missingFields: checked.missingFields,
+              });
+            }
+
+            return {
+              ok: true,
+              saved: false,
+              message: 'Draft card(s) created. Nothing is saved until the user clicks Xaqiiji.',
+              drafts: summaryForModel,
+              _drafts: createdDrafts,
+            };
+          }
+
+          if (name === 'propose_stock_action') {
+            if (isUnpaid) {
+              return { ok: false, error: 'PAYMENT_REQUIRED', message: 'Subscription is unpaid; account is read-only' };
+            }
+            const type = String(args.type || '');
+            if (!['set_quantity', 'finished', 'removed'].includes(type)) {
+              return { ok: false, error: 'INVALID_TYPE', message: 'Action type must be set_quantity, finished, or removed' };
+            }
+
+            const all = await getEnrichedBatches(pharmacyId, req.pharmacy);
+            let target = null;
+            if (args.batchId) {
+              target = all.find(i => i.id === String(args.batchId));
+            }
+            if (!target && args.batchNo) {
+              const bn = String(args.batchNo).trim().toUpperCase();
+              const matches = all.filter(i => i.batchNo === bn && (!args.medicineName || i.medicineName.toLowerCase().includes(String(args.medicineName).trim().toLowerCase())));
+              if (matches.length === 1) target = matches[0];
+              else if (matches.length > 1) {
+                return { ok: false, error: 'AMBIGUOUS_BATCH', message: 'Multiple batches matched; ask user to clarify.' };
+              }
+            }
+            if (!target && args.medicineName) {
+              const mn = String(args.medicineName).trim().toLowerCase();
+              const matches = all.filter(i => i.status === 'active' && i.medicineName.toLowerCase().includes(mn));
+              if (matches.length === 1) target = matches[0];
+              else if (matches.length > 1) {
+                return {
+                  ok: false,
+                  error: 'AMBIGUOUS_BATCH',
+                  message: 'Multiple active batches matched this medicine; ask user which batch number.',
+                  candidates: matches.slice(0, 5).map(m => ({ id: m.id, medicineName: m.medicineName, batchNo: m.batchNo, quantity: m.quantity })),
+                };
+              }
+            }
+            if (!target) {
+              return { ok: false, error: 'BATCH_NOT_FOUND', message: 'Batch not found in this pharmacy; ask user to clarify.' };
+            }
+
+            const missingFields = [];
+            let quantity = undefined;
+            if (type === 'set_quantity') {
+              const q = args.quantity !== undefined && args.quantity !== null && args.quantity !== '' ? Number(args.quantity) : NaN;
+              if (Number.isInteger(q) && q >= 0) quantity = q;
+              else missingFields.push('quantity');
+            }
+
+            const proposal = await AgentProposal.create({
+              pharmacyId,
+              createdBy: req.user.id,
+              kind: 'stock_action',
+              batchId: target.id,
+              type,
+              quantity,
+              missingFields,
+              note: typeof args.note === 'string' ? args.note.trim().slice(0, 300) : '',
+              status: 'pending',
+            });
+
+            const batchMap = new Map([[target.id, { batchNo: target.batchNo, medicineId: target.medicineId }]]);
+            const medMap = new Map([[target.medicineId, target.medicineName]]);
+            const formatted = formatProposal(proposal.toObject(), batchMap, medMap);
+
+            return {
+              ok: true,
+              saved: false,
+              message: 'Draft card created. Nothing is modified until the user clicks Xaqiiji.',
+              draft: {
+                draftId: formatted.id,
+                medicineName: target.medicineName,
+                batchNo: target.batchNo,
+                currentQuantity: target.quantity,
+                type,
+                quantity: quantity ?? null,
+                missingFields,
+              },
+              _drafts: [formatted],
+            };
+          }
+
+          return { ok: false, error: 'TOOL_NOT_ALLOWED', message: 'This action is not allowed in chat.' };
+        };
+
+        const result = await runAgentChatTurn({ messages: history, message, image, executeTool });
+        if (!result.ok) {
+          const fallbackReplies = {
+            not_configured: 'Kaaliyaha AI (Gemini) lama habayn. Foomamka caadiga ah ee app-ka way shaqaynayaan.',
+            rate_limited: 'Xadka API-ga AI ayaa la gaadhay. Fadlan waxyar sug — foomamka caadiga ah way shaqaynayaan.',
+          };
+          return res.json({
+            ok: false,
+            reason: result.reason,
+            reply: fallbackReplies[result.reason] || 'Kaaliyaha AI hadda wuu fashilmay. Foomamka caadiga ah ee app-ka way shaqaynayaan.',
+            drafts: result.drafts || [],
+            toolCalls: result.toolCalls || [],
+          });
+        }
+
+        return res.json({
+          ok: true,
+          reply: result.reply,
+          drafts: result.drafts || [],
+          toolCalls: result.toolCalls || [],
+        });
+      } catch (innerErr) {
+        return next(innerErr);
+      }
+    };
+
+    if (contentType.includes('multipart/form-data')) {
+      return upload.single('image')(req, res, handleChat);
+    }
+    return handleChat();
+  });
+
+  // Agent proposals — NEVER modify stock or register batches until explicitly confirmed (A3/A5)
   app.get('/api/agent/proposals', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
     try {
       const proposals = await AgentProposal.find({
@@ -1090,32 +1366,18 @@ function createApp() {
         status: 'pending',
       }).sort({ createdAt: -1 }).lean();
 
-      const batches = await Batch.find({
-        _id: { $in: proposals.map(p => p.batchId) },
-        pharmacyId: req.user.pharmacyId,
-      }).lean();
-      const meds = await Medicine.find({
-        _id: { $in: batches.map(b => b.medicineId) },
-        pharmacyId: req.user.pharmacyId,
-      }).lean();
+      const batchIds = proposals.filter(p => p.batchId).map(p => p.batchId);
+      const batches = batchIds.length > 0
+        ? await Batch.find({ _id: { $in: batchIds }, pharmacyId: req.user.pharmacyId }).lean()
+        : [];
+      const meds = batches.length > 0
+        ? await Medicine.find({ _id: { $in: batches.map(b => b.medicineId) }, pharmacyId: req.user.pharmacyId }).lean()
+        : [];
       const medMap = new Map(meds.map(m => [String(m._id), m.name]));
       const batchMap = new Map(batches.map(b => [String(b._id), b]));
 
       return res.json({
-        items: proposals.map(p => {
-          const b = batchMap.get(String(p.batchId));
-          return {
-            id: String(p._id),
-            batchId: String(p.batchId),
-            batchNo: b ? b.batchNo : '',
-            medicineName: b ? (medMap.get(String(b.medicineId)) || '') : '',
-            type: p.type,
-            quantity: p.quantity ?? null,
-            note: p.note || '',
-            status: p.status,
-            createdAt: p.createdAt,
-          };
-        }),
+        items: proposals.map(p => formatProposal(p, batchMap, medMap)),
       });
     } catch (err) {
       return next(err);
@@ -1140,6 +1402,7 @@ function createApp() {
       const proposal = await AgentProposal.create({
         pharmacyId: req.user.pharmacyId,
         createdBy: req.user.id,
+        kind: 'stock_action',
         batchId: batch._id,
         type,
         quantity: type === 'set_quantity' ? Number(quantity) : undefined,
@@ -1148,15 +1411,68 @@ function createApp() {
       });
 
       return res.status(201).json({
-        item: {
-          id: String(proposal._id),
-          batchId: String(proposal.batchId),
-          type: proposal.type,
-          quantity: proposal.quantity ?? null,
-          note: proposal.note,
-          status: proposal.status,
-        },
+        item: formatProposal(proposal.toObject()),
       });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Beddel: edit a pending draft card without executing/saving it yet.
+  app.patch('/api/agent/proposals/:id', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const proposal = await AgentProposal.findOne({
+        _id: req.params.id,
+        pharmacyId: req.user.pharmacyId,
+        status: 'pending',
+      });
+      if (!proposal) return res.status(404).json({ error: 'NOT_FOUND', message: 'Pending proposal not found' });
+
+      if (proposal.kind === 'register_batch') {
+        const merged = { ...(proposal.payload || {}), ...(req.body?.payload || req.body || {}) };
+        const checked = validateRegisterInput(merged);
+        if (checked.priceError) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Purchase price must be 0 or greater' });
+        }
+        proposal.payload = checked.draft;
+        proposal.missingFields = checked.missingFields;
+        proposal.markModified('payload');
+      } else {
+        const nextType = req.body?.type || proposal.type;
+        if (!['set_quantity', 'finished', 'removed'].includes(nextType)) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid action type' });
+        }
+        proposal.type = nextType;
+        const missing = [];
+        if (nextType === 'set_quantity') {
+          const rawQ = req.body?.quantity !== undefined ? req.body.quantity : proposal.quantity;
+          const q = rawQ !== '' && rawQ !== null && rawQ !== undefined ? Number(rawQ) : NaN;
+          if (Number.isInteger(q) && q >= 0) proposal.quantity = q;
+          else {
+            proposal.quantity = undefined;
+            missing.push('quantity');
+          }
+        } else {
+          proposal.quantity = undefined;
+        }
+        proposal.missingFields = missing;
+        if (typeof req.body?.note === 'string') {
+          proposal.note = req.body.note.trim().slice(0, 300);
+        }
+      }
+
+      await proposal.save();
+      let batchMap = new Map();
+      let medMap = new Map();
+      if (proposal.batchId) {
+        const b = await Batch.findOne({ _id: proposal.batchId, pharmacyId: req.user.pharmacyId }).lean();
+        if (b) {
+          batchMap.set(String(b._id), b);
+          const m = await Medicine.findOne({ _id: b.medicineId, pharmacyId: req.user.pharmacyId }).lean();
+          if (m) medMap.set(String(m._id), m.name);
+        }
+      }
+      return res.json({ item: formatProposal(proposal.toObject(), batchMap, medMap) });
     } catch (err) {
       return next(err);
     }
@@ -1179,6 +1495,33 @@ function createApp() {
         return res.status(409).json({ error: 'ALREADY_RESOLVED', message: 'Proposal is already resolved' });
       }
 
+      if (proposal.kind === 'register_batch') {
+        const created = await createBatchRecord({
+          pharmacyId: req.user.pharmacyId,
+          pharmacy: req.pharmacy,
+          userId: req.user.id,
+          input: proposal.payload || {},
+          source: 'agent_confirmed',
+          logAction: true,
+        });
+        if (!created.ok) {
+          return res.status(created.status).json({ error: created.error, message: created.message });
+        }
+        proposal.status = 'confirmed';
+        proposal.batchId = created.batch._id;
+        proposal.resolvedBy = req.user.id;
+        proposal.resolvedAt = new Date();
+        await proposal.save();
+
+        return res.json({
+          ok: true,
+          kind: 'register_batch',
+          proposalId: String(proposal._id),
+          actionLogId: created.log ? String(created.log._id) : null,
+          item: created.item,
+        });
+      }
+
       const result = await applyStockAction({
         pharmacyId: req.user.pharmacyId,
         userId: req.user.id,
@@ -1199,6 +1542,7 @@ function createApp() {
 
       return res.json({
         ok: true,
+        kind: 'stock_action',
         proposalId: String(proposal._id),
         actionLogId: String(result.log._id),
         newQuantity: result.batch.quantity,

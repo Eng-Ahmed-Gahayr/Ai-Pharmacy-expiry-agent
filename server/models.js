@@ -111,9 +111,20 @@ dailySummary.index({ pharmacyId: 1, dateKey: 1 }, { unique: true });
 const agentProposal = new Schema({
   pharmacyId: ref('Pharmacy'),
   createdBy: ref('User'),
-  batchId: ref('Batch'),
-  type: { type: String, enum: ['set_quantity', 'finished', 'removed'], required: true },
+  kind: { type: String, enum: ['stock_action', 'register_batch'], default: 'stock_action' },
+  batchId: {
+    type: Schema.Types.ObjectId,
+    ref: 'Batch',
+    required() { return this.kind !== 'register_batch'; },
+  },
+  type: {
+    type: String,
+    enum: ['set_quantity', 'finished', 'removed', 'register_batch'],
+    required: true,
+  },
   quantity: { type: Number, min: 0, validate: { validator: v => v == null || Number.isInteger(v) } },
+  payload: { type: Schema.Types.Mixed },
+  missingFields: { type: [String], default: [] },
   note: { type: String, trim: true, default: '' },
   status: { type: String, enum: ['pending', 'confirmed', 'cancelled'], default: 'pending' },
   resolvedBy: { type: Schema.Types.ObjectId, ref: 'User' },

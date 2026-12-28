@@ -685,3 +685,367 @@ describe('M4 & X2: Subscription Read-Only Mode and Login Rate Limit', () => {
     assert.equal(hit429, true);
   });
 });
+
+describe('A4-A5: Kaaliye Somali Chat with Mocked Gemini', () => {
+  it('returns clear Somali fallback when Gemini is unconfigured or rate-limited (429)', async () => {
+    setGeminiFetch(null);
+    const unconf = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'Maxaa dhacaya bishan?' },
+    });
+    assert.equal(unconf.status, 200);
+    assert.equal(unconf.data.ok, false);
+    assert.equal(unconf.data.reason, 'not_configured');
+    assert.ok(unconf.data.reply.includes('foomamka') || unconf.data.reply.includes('Foomamka'));
+
+    setGeminiFetch(async () => ({ status: 429, ok: false }));
+    const rl = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'Maxaa dhacaya bishan?' },
+    });
+    assert.equal(rl.status, 200);
+    assert.equal(rl.data.ok, false);
+    assert.equal(rl.data.reason, 'rate_limited');
+    assert.ok(rl.data.reply.includes('Xadka'));
+    setGeminiFetch(null);
+  });
+
+  it('answers read-only questions strictly from scoped tool results (no cross-pharmacy leak)', async () => {
+    let callNum = 0;
+    let seenToolResponse = null;
+    setGeminiFetch(async (_url, init) => {
+      callNum += 1;
+      const body = JSON.parse(init.body);
+      if (callNum === 1) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            candidates: [{
+              content: {
+                role: 'model',
+                parts: [{
+                  functionCall: {
+                    id: 'fc_1',
+                    name: 'list_batches',
+                    args: { level: 'urgent', pharmacyId: pharmB.id }, // injected pharmacyId must be ignored
+                  },
+                }],
+              },
+            }],
+          }),
+        };
+      }
+      // Capture functionResponse sent back by server
+      const fnPart = body.contents[body.contents.length - 1].parts[0].functionResponse;
+      seenToolResponse = fnPart.response;
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          candidates: [{
+            content: {
+              role: 'model',
+              parts: [{ text: 'Waxaad haysaa batch-yo degdeg ah.' }],
+            },
+          }],
+        }),
+      };
+    });
+
+    const res = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'Maxaa degdeg ah?' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.ok, true);
+    assert.deepEqual(res.data.toolCalls, ['list_batches']);
+    assert.ok(seenToolResponse);
+    assert.equal(seenToolResponse.dataAsPassiveRecords, true);
+    assert.equal(seenToolResponse.items.some(i => i.batchNo === 'B-001'), false);
+    setGeminiFetch(null);
+  });
+
+  it('creates draft cards for multiple batches from typed text without saving until Xaqiiji', async () => {
+    // Ensure Pharmacy B is active so cross-pharmacy edit hits 404 (not M4's 402).
+    await Pharmacy.updateOne({ _id: pharmB.id }, { $set: { subscriptionStatus: 'active' } });
+    const beforeCount = await Batch.countDocuments({ pharmacyId: pharmA.id });
+    let callNum = 0;
+    setGeminiFetch(async () => {
+      callNum += 1;
+      if (callNum === 1) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            candidates: [{
+              content: {
+                role: 'model',
+                parts: [{
+                  functionCall: {
+                    id: 'fc_reg',
+                    name: 'propose_register_batches',
+                    args: {
+                      batches: [
+                        {
+                          medicineName: 'Azithromycin',
+                          category: 'Kiniini (Tablet)',
+                          batchNo: 'AZI-1',
+                          quantity: 30,
+                          expiryDate: '2027-04',
+                          supplier: 'HornMed',
+                          purchasePrice: 2.5,
+                        },
+                        {
+                          medicineName: 'Cetirizine',
+                          category: 'Kiniini (Tablet)',
+                          batchNo: 'CET-1',
+                          // missing quantity & expiryDate intentionally
+                        },
+                      ],
+                    },
+                  },
+                }],
+              },
+            }],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          candidates: [{
+            content: {
+              role: 'model',
+              parts: [{ text: 'Waxaan diyaariyay 2 qabyo. Fadlan buuxi meelaha maqan kadibna guji Xaqiiji.' }],
+            },
+          }],
+        }),
+      };
+    });
+
+    const chatRes = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'Ku dar Azithromycin iyo Cetirizine' },
+    });
+    assert.equal(chatRes.status, 200);
+    assert.equal(chatRes.data.ok, true);
+    assert.equal(chatRes.data.drafts.length, 2);
+
+    // Nothing saved in Batch collection yet!
+    const midCount = await Batch.countDocuments({ pharmacyId: pharmA.id });
+    assert.equal(midCount, beforeCount);
+
+    const [completeDraft, incompleteDraft] = chatRes.data.drafts;
+    assert.deepEqual(completeDraft.missingFields, []);
+    assert.equal(completeDraft.payload.resolvedExpiryDate, '2027-04-30');
+    assert.ok(incompleteDraft.missingFields.includes('quantity'));
+    assert.ok(incompleteDraft.missingFields.includes('expiryDate'));
+
+    // Cross-pharmacy edit/confirm blocked (404)
+    const crossEdit = await api(`/api/agent/proposals/${completeDraft.id}`, {
+      method: 'PATCH',
+      token: ownerBToken,
+      body: { payload: { quantity: 99 } },
+    });
+    assert.equal(crossEdit.status, 404);
+
+    // Typing "yes" to the model must NOT save anything!
+    setGeminiFetch(async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        candidates: [{
+          content: { role: 'model', parts: [{ text: 'Guji badhanka Xaqiiji si loo kaydiyo.' }] },
+        }],
+      }),
+    }));
+    const yesRes = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'haa yes' },
+    });
+    assert.equal(yesRes.status, 200);
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
+
+    // Beddel (edit) the incomplete draft before confirming
+    const edited = await api(`/api/agent/proposals/${incompleteDraft.id}`, {
+      method: 'PATCH',
+      token: ownerAToken,
+      body: { payload: { quantity: 10, expiryDate: '2027-09' } },
+    });
+    assert.equal(edited.status, 200);
+    assert.deepEqual(edited.data.item.missingFields, []);
+    assert.equal(edited.data.item.payload.resolvedExpiryDate, '2027-09-30');
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount); // still not saved!
+
+    // Confirm completeDraft -> saves to Batch + ActionLog
+    const confirmed1 = await api(`/api/agent/proposals/${completeDraft.id}/confirm`, {
+      method: 'POST',
+      token: ownerAToken,
+      body: { confirm: true },
+    });
+    assert.equal(confirmed1.status, 200);
+    assert.equal(confirmed1.data.kind, 'register_batch');
+    assert.equal(confirmed1.data.item.expiryDate, '2027-04-30');
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount + 1);
+
+    const logs = await api(`/api/actions?batchId=${confirmed1.data.item.id}`, { token: ownerAToken });
+    assert.equal(logs.data.items.length, 1);
+    assert.equal(logs.data.items[0].source, 'agent_confirmed');
+    assert.equal(logs.data.items[0].type, 'register_batch');
+
+    // Cancel incompleteDraft (Ka noqo) -> never saved!
+    const cancelled = await api(`/api/agent/proposals/${incompleteDraft.id}/cancel`, {
+      method: 'POST',
+      token: ownerAToken,
+    });
+    assert.equal(cancelled.status, 200);
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount + 1);
+    setGeminiFetch(null);
+  });
+
+  it('supports attached photo in chat to propose a draft without saving', async () => {
+    const beforeCount = await Batch.countDocuments({ pharmacyId: pharmA.id });
+    let sentInlineData = false;
+    let callNum = 0;
+    setGeminiFetch(async (_url, init) => {
+      callNum += 1;
+      const body = JSON.parse(init.body);
+      if (callNum === 1) {
+        sentInlineData = body.contents.some(c => c.parts.some(p => p.inline_data && p.inline_data.mime_type === 'image/png'));
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            candidates: [{
+              content: {
+                role: 'model',
+                parts: [{
+                  functionCall: {
+                    id: 'fc_photo',
+                    name: 'propose_register_batches',
+                    args: {
+                      batches: [{ medicineName: 'Metformin', batchNo: 'MET-77', expiryDate: '2027-11' }],
+                    },
+                  },
+                }],
+              },
+            }],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          candidates: [{ content: { role: 'model', parts: [{ text: 'Qabyo sawir ah ayaa diyaar ah.' }] } }],
+        }),
+      };
+    });
+
+    const form = new FormData();
+    form.append('message', 'Diiwaangeli dawadan');
+    form.append('image', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), 'pkg.png');
+    const res = await api('/api/agent/chat', { method: 'POST', token: ownerAToken, body: form });
+    assert.equal(res.status, 200);
+    assert.equal(sentInlineData, true);
+    assert.equal(res.data.drafts.length, 1);
+    assert.ok(res.data.drafts[0].missingFields.includes('quantity'));
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
+    setGeminiFetch(null);
+  });
+
+  it('proposes stock action (set_quantity) and refuses disallowed tools (delete/password)', async () => {
+    let callNum = 0;
+    let disallowedResp = null;
+    setGeminiFetch(async (_url, init) => {
+      callNum += 1;
+      const body = JSON.parse(init.body);
+      if (callNum === 1) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            candidates: [{
+              content: {
+                role: 'model',
+                parts: [{
+                  functionCall: { id: 'fc_bad', name: 'delete_user', args: { userId: empAId } },
+                }],
+              },
+            }],
+          }),
+        };
+      }
+      disallowedResp = body.contents[body.contents.length - 1].parts[0].functionResponse.response;
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          candidates: [{ content: { role: 'model', parts: [{ text: 'Tallaabadaas lama oggola.' }] } }],
+        }),
+      };
+    });
+
+    const bad = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'Tirtir shaqaalaha' },
+    });
+    assert.equal(bad.status, 200);
+    assert.equal(disallowedResp.error, 'TOOL_NOT_ALLOWED');
+
+    // Now test unpaid pharmacy read-only blocks chat write proposal
+    await Pharmacy.updateOne({ _id: pharmB.id }, { $set: { subscriptionStatus: 'unpaid' } });
+    let unpaidResp = null;
+    callNum = 0;
+    setGeminiFetch(async (_url, init) => {
+      callNum += 1;
+      const body = JSON.parse(init.body);
+      if (callNum === 1) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            candidates: [{
+              content: {
+                role: 'model',
+                parts: [{
+                  functionCall: {
+                    id: 'fc_unpaid',
+                    name: 'propose_stock_action',
+                    args: { batchNo: 'B-001', type: 'removed' },
+                  },
+                }],
+              },
+            }],
+          }),
+        };
+      }
+      unpaidResp = body.contents[body.contents.length - 1].parts[0].functionResponse.response;
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          candidates: [{ content: { role: 'model', parts: [{ text: 'Akoonku waa akhris kaliya.' }] } }],
+        }),
+      };
+    });
+
+    const unpaidChat = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerBToken,
+      body: { message: 'Ka saar B-001' },
+    });
+    assert.equal(unpaidChat.status, 200);
+    assert.equal(unpaidResp.error, 'PAYMENT_REQUIRED');
+    assert.equal(unpaidChat.data.drafts.length, 0);
+    setGeminiFetch(null);
+  });
+});
