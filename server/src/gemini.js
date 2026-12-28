@@ -340,7 +340,7 @@ const CHAT_TOOLS = [
                 properties: {
                   medicineName: { type: 'STRING', description: 'Exact medicine name as entered or clearly printed.' },
                   strength: { type: 'STRING', description: 'Optional strength like 500mg.' },
-                  category: { type: 'STRING', description: 'Medicine category (e.g. Kiniini (Tablet), Kabsul (Capsule), Sharoobo (Syrup), Cirbad (Injection), Boorso / Kareem (Cream), Dhibco (Drops)). Leave empty if unclear.' },
+                  category: { type: 'STRING', description: 'Medicine category (e.g. Kiniini (Tablet), Kabsul (Capsule), Sharoobo (Syrup), Cirbad (Injection), Boomaato / Kareem (Cream), Dhibco (Drops)). Leave empty if unclear.' },
                   batchNo: { type: 'STRING', description: 'Batch/lot number. Leave empty if unclear.' },
                   quantity: { type: 'INTEGER', description: 'Exact integer quantity given by user. Omit if not explicitly stated.' },
                   expiryDate: { type: 'STRING', description: 'YYYY-MM-DD or YYYY-MM ONLY when clearly given/visible. Leave empty if unclear.' },

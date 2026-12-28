@@ -139,7 +139,7 @@ export const SO = {
       'Kabsul (Capsule)',
       'Sharoobo (Syrup)',
       'Cirbad (Injection)',
-      'Boorso / Kareem (Cream)',
+      'Boomaato / Kareem (Cream)',
       'Dhibco (Drops)',
       'Kale',
     ],
