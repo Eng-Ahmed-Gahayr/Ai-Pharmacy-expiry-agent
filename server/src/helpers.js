@@ -308,6 +308,54 @@ function filterReportItems(items, { level: lvlFilter, from, to, category, suppli
   });
 }
 
+function buildSupplierReturnDraft(batches, { supplier = '', pharmacyName = '' } = {}) {
+  const cleanSupplier = String(supplier || batches[0]?.supplier || '').trim();
+  const safePharmacy = String(pharmacyName || 'Farmashiga').trim();
+  const lines = [
+    `Asc ${cleanSupplier || 'keenaha'},`,
+    `Waxaan nahay ${safePharmacy}. Waxaan jeclaan lahayn inaan kala hadalno soo celinta ama beddelka dawooyinkan:`,
+  ];
+  let totalKnownValue = 0;
+  let missingPrice = 0;
+
+  for (const b of batches) {
+    const valStr = b.purchasePrice != null
+      ? ` ($${(b.quantity * b.purchasePrice).toFixed(2)})`
+      : ' (qiimo aan ku qornayn)';
+    if (b.purchasePrice != null) totalKnownValue += b.quantity * b.purchasePrice;
+    else missingPrice += 1;
+    const label = b.isExpired ? 'DHACAY' : `${b.days} maalmood haray`;
+    lines.push(`- ${b.medicineName}${b.strength ? ' ' + b.strength : ''} | Batch: ${b.batchNo} | Tiro: ${b.quantity} | Dhacaya: ${b.expiryDate} (${label})${valStr}`);
+  }
+  if (totalKnownValue > 0) {
+    lines.push(`Wadarta qiimaha la yaqaan: $${totalKnownValue.toFixed(2)}${missingPrice > 0 ? ` (${missingPrice} batch qiimo ma leh)` : ''}.`);
+  }
+  lines.push('Fadlan nala soo xidhiidh si aan u xaqiijinno tallaabada xigta. Mahadsanid.');
+  const message = lines.join('\n');
+  return {
+    supplier: cleanSupplier,
+    message,
+    waUrl: `https://wa.me/?text=${encodeURIComponent(message.slice(0, 1800))}`,
+    totalKnownValue: Number(totalKnownValue.toFixed(2)),
+    missingPrice,
+  };
+}
+
+function buildPriorityTemplateExplanation(ranked) {
+  if (!ranked.items || ranked.items.length === 0) {
+    return 'Maanta ma jiraan batch-yo dhacay ama 90 maalmood gudahood dhacaya. Si caadi ah u sii wad la socodka.';
+  }
+  const top = ranked.items.slice(0, 4).map(i => {
+    const verb = i.action === 'remove'
+      ? 'Ka saar (dhacay — lama iibin karo)'
+      : i.action === 'contact_supplier'
+        ? `La xidhiidh keenaha (${i.supplier})`
+        : 'Hore u iibi';
+    return `- ${i.medicineName} (${i.batchNo}): ${verb} — ${i.days < 0 ? Math.abs(i.days) + ' maalmood dhaafay' : i.days + ' maalmood haray'}${i.value > 0 ? `, $${i.value.toFixed(2)}` : ''}.`;
+  });
+  return [`Mudnaanta maanta (${ranked.items.length} batch):`, ...top].join('\n');
+}
+
 module.exports = {
   enrichBatch,
   getEnrichedBatches,
@@ -319,4 +367,6 @@ module.exports = {
   isValidEmail,
   parseThresholds,
   filterReportItems,
+  buildSupplierReturnDraft,
+  buildPriorityTemplateExplanation,
 };

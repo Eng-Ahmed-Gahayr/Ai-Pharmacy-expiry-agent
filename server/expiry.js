@@ -65,6 +65,56 @@ function report(batches, now = new Date(), thresholds = [7, 30, 60, 90]) {
   };
 }
 
+// Deterministic daily priority ranking ("Maxaan maanta qabtaa?").
+// Expired stock is ALWAYS assigned action='remove' and NEVER suggested for sale.
+function rankDailyPriorities(batches, now = new Date()) {
+  const ranked = batches
+    .filter(b => b.quantity > 0 && (!b.status || b.status === 'active'))
+    .map(b => {
+      const days = typeof b.days === 'number' ? b.days : daysLeft(b.expiryDate, now);
+      const value = b.purchasePrice != null ? Number((b.quantity * b.purchasePrice).toFixed(2)) : 0;
+      const missingPrice = b.purchasePrice == null;
+      const hasSupplier = Boolean(String(b.supplier || '').trim());
+
+      let tier;
+      let action;
+      if (days < 0) {
+        tier = 0;
+        action = 'remove'; // NEVER suggest expired stock for sale!
+      } else if (days <= 7) {
+        tier = 1;
+        action = 'sell_first';
+      } else if (days <= 30) {
+        tier = 2;
+        action = hasSupplier ? 'contact_supplier' : 'sell_first';
+      } else if (days <= 90) {
+        tier = 3;
+        action = hasSupplier ? 'contact_supplier' : 'sell_first';
+      } else {
+        return null;
+      }
+
+      return { ...b, days, value, missingPrice, tier, action };
+    })
+    .filter(Boolean)
+    .sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (b.value !== a.value) return b.value - a.value;
+      return a.days - b.days;
+    });
+
+  return {
+    items: ranked,
+    counts: {
+      remove: ranked.filter(i => i.action === 'remove').length,
+      contact_supplier: ranked.filter(i => i.action === 'contact_supplier').length,
+      sell_first: ranked.filter(i => i.action === 'sell_first').length,
+    },
+    totalValue: Number(ranked.reduce((s, i) => s + i.value, 0).toFixed(2)),
+    missingPrice: ranked.filter(i => i.missingPrice).length,
+  };
+}
+
 module.exports = {
   parseExpiry,
   daysLeft,
@@ -74,4 +124,5 @@ module.exports = {
   mogadishuHour,
   formatUtcDate,
   report,
+  rankDailyPriorities,
 };

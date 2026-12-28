@@ -40,6 +40,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] B6 Email delivery for alerts; dashboard alerts still work if email fails
 - [x] B7 "U dir WhatsApp" button on Alerts using a `wa.me` link, sent by the user
 - [x] B8 Excel import with `daawooyin-template.xlsx` (sheet "Daawooyin"), preview, confirm, report duplicates, `YYYY-MM` = last day
+- [x] B9 Supplier return message draft in Somali from real batch data, editable and sent via `wa.me`
 - [x] F1 Login screen and layout
 - [x] F2 Add batch (phone, under one minute)
 - [x] F3 Batch list and dashboard; expired stock flagged and hidden from available stock
@@ -51,7 +52,9 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] A3 Agent actions and follow-ups, only after user confirms
 - [x] A4 Kaaliye chat box (Somali UI, message history, optional photo upload)
 - [x] A5 Kaaliye chat does daily work in Somali using tool results only; draft cards (`Xaqiiji` / `Beddel` / `Ka noqo`) for batch registration and stock actions; no user/password/delete actions; max 5-line answers; fallback when Gemini fails or hits rate limits
+- [x] A6 "Maxaan maanta qabtaa?" daily priority ranking by code (days left + value); AI explains sell first / contact supplier / remove; expired never suggested for sale
 - [x] S1 Photo scan; user confirms before saving, unclear fields stay empty
+- [x] S2 Invoice photo multi-item extraction into editable preview; missing batch/expiry stays empty; saves only on `Xaqiiji`
 
 ## 4. Testing (also after every task above)
 - [x] T1 API tests: validation, duplicates, dates around midnight

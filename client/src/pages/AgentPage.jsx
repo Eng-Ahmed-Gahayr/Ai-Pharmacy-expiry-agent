@@ -459,7 +459,7 @@ export default function AgentPage({ disabled, onChanged }) {
               <div className="space-y-3">
                 <p className="text-sm text-muted">{SO.agent.chatEmpty}</p>
                 <div className="flex flex-wrap gap-2">
-                  {[SO.agent.chatQuick1, SO.agent.chatQuick2, SO.agent.chatQuick3].map(q => (
+                  {[SO.dashboard.prioritiesTitle, SO.agent.chatQuick1, SO.agent.chatQuick2, SO.agent.chatQuick3].map(q => (
                     <button
                       key={q}
                       type="button"
