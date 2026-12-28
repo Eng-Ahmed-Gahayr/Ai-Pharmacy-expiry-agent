@@ -1,3 +1,23 @@
-{ "name": "expiry-agent-server", "version": "0.1.0", "private": true,
-  "scripts": { "test": "node test.js" },
-  "dependencies": { "mongoose": "^9.13.7" } }
+{
+  "name": "expiry-agent-server",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "seed:admin": "node src/scripts/seedAdmin.js",
+    "backup": "node src/scripts/backup.js",
+    "test": "node test.js && node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.5.0",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^9.13.7",
+    "multer": "^2.0.1",
+    "nodemailer": "^11.4.1"
+  }
+}

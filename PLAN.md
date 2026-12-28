@@ -16,8 +16,8 @@ Daily job (07:00 Africa/Mogadishu, also on server start) -> expiry.js -> alerts 
 
 ## 2. Design
 - [x] D1 docs/api.md: endpoints, inputs, errors, role for each
-- [ ] D2 docs/screens.md: login, dashboard, add batch, batches, alerts, reports
-- [ ] D3 Tailwind theme with the colors below
+- [x] D2 docs/screens.md: login, dashboard, add batch, batches, alerts, reports
+- [x] D3 Tailwind theme with the colors below
 
 ### Colors
 | Use | Color | Text on it |
@@ -32,38 +32,38 @@ Daily job (07:00 Africa/Mogadishu, also on server start) -> expiry.js -> alerts 
 Status is always shown with a word and icon too, never color alone. Mobile first, large buttons.
 
 ## 3. Development
-- [ ] B1 Express app, .env (`MONGODB_URI`, e.g. `mongodb://127.0.0.1:27017/pharmacy`), local MongoDB connection
-- [ ] B2 Login, hashed passwords, roles owner/employee/admin; admin creates pharmacies
-- [ ] B3 Medicines and batches API; month-only expiry = last day; duplicates rejected
-- [ ] B4 Actions (quantity, finished, removed) with ActionLog
-- [ ] B5 Daily expiry job (7/30/60/90, configurable); no duplicate alerts
-- [ ] B6 Email delivery for alerts; dashboard alerts still work if email fails
-- [ ] F1 Login screen and layout
-- [ ] F2 Add batch (phone, under one minute)
-- [ ] F3 Batch list and dashboard; expired stock flagged and hidden from available stock
-- [ ] F4 Alerts screen
-- [ ] R1 Reports with filters, value at risk, count of missing prices
-- [ ] A1 Agent tools (read only): expiring batches, action history, report
-- [ ] A2 Daily Somali summary (Gemini API: `GEMINI_API_KEY`, `GEMINI_MODEL` default `gemini-3.5-flash-lite`; check official docs before writing the call); normal alerts still go out if the LLM fails or hits rate limits
-- [ ] A3 Agent actions and follow-ups, only after user confirms
-- [ ] S1 Photo scan; user confirms before saving, unclear fields stay empty
+- [x] B1 Express app, .env (`MONGODB_URI`, e.g. `mongodb://127.0.0.1:27017/pharmacy`), local MongoDB connection
+- [x] B2 Login, hashed passwords, roles owner/employee/admin; admin creates pharmacies
+- [x] B3 Medicines and batches API; month-only expiry = last day; duplicates rejected
+- [x] B4 Actions (quantity, finished, removed) with ActionLog
+- [x] B5 Daily expiry job (7/30/60/90, configurable); no duplicate alerts
+- [x] B6 Email delivery for alerts; dashboard alerts still work if email fails
+- [x] F1 Login screen and layout
+- [x] F2 Add batch (phone, under one minute)
+- [x] F3 Batch list and dashboard; expired stock flagged and hidden from available stock
+- [x] F4 Alerts screen
+- [x] R1 Reports with filters, value at risk, count of missing prices
+- [x] A1 Agent tools (read only): expiring batches, action history, report
+- [x] A2 Daily Somali summary (Gemini API: `GEMINI_API_KEY`, `GEMINI_MODEL` default `gemini-3.5-flash-lite`; check official docs before writing the call); normal alerts still go out if the LLM fails or hits rate limits
+- [x] A3 Agent actions and follow-ups, only after user confirms
+- [x] S1 Photo scan; user confirms before saving, unclear fields stay empty
 
 ## 4. Testing (also after every task above)
-- [ ] T1 API tests: validation, duplicates, dates around midnight
+- [x] T1 API tests: validation, duplicates, dates around midnight
 - [ ] T2 End to end on a real phone: login, add, alert, report
 - [ ] T3 Pilot with 1-2 pharmacies for 2 weeks
 
 ## 5. Security (build in from B1, verify before the pilot)
-- [ ] X1 Test that pharmacy A cannot read or change pharmacy B
-- [ ] X2 Login rate limit, input validation, security headers, CORS
+- [x] X1 Test that pharmacy A cannot read or change pharmacy B
+- [x] X2 Login rate limit, input validation, security headers, CORS
 - [ ] X3 HTTPS, secrets in .env, npm audit clean
-- [ ] X4 The agent cannot choose pharmacyId; text from records is treated as data, not instructions
+- [x] X4 The agent cannot choose pharmacyId; text from records is treated as data, not instructions
 
 ## 6. Maintenance
 - [ ] M1 Daily database backup using `mongodump` (steps in README) and one tested restore
-- [ ] M2 Error log, and a warning if the daily job did not run
-- [ ] M3 Monthly dependency updates, then run tests
-- [ ] M4 Subscription status: unpaid = read only, data kept
+- [x] M2 Error log, and a warning if the daily job did not run
+- [x] M3 Monthly dependency updates, then run tests
+- [x] M4 Subscription status: unpaid = read only, data kept
 
 ## Order
 P, D, B, F, R, then X and T, pilot, M. Agent (A) and scan (S) after the basic alerts work.

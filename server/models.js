@@ -7,8 +7,10 @@ const opts = { timestamps: true };
 const pharmacy = new Schema({
   name: text,
   city: { type: String, default: 'Hargeysa' },
+  alertEmail: { type: String, trim: true, lowercase: true, default: '' },
   thresholds: { type: [Number], default: [7, 30, 60, 90] },
   active: { type: Boolean, default: true },
+  subscriptionStatus: { type: String, enum: ['active', 'unpaid'], default: 'active' },
 }, opts);
 
 const user = new Schema({
@@ -17,6 +19,7 @@ const user = new Schema({
   email: { ...text, lowercase: true, unique: true },
   passwordHash: { type: String, required: true, select: false },
   role: { type: String, enum: ['owner', 'employee', 'admin'], required: true },
+  active: { type: Boolean, default: true },
 }, opts);
 
 const medicine = new Schema({
@@ -33,7 +36,7 @@ const batch = new Schema({
   batchNo: { ...text, uppercase: true },
   quantity: { type: Number, required: true, min: 0, validate: Number.isInteger },
   expiryDate: { type: Date, required: true },
-  supplier: String,
+  supplier: { type: String, trim: true, default: '' },
   purchasePrice: { type: Number, min: 0 }, // qiimaha hal xabbo
   status: { type: String, enum: ['active', 'removed', 'finished'], default: 'active' },
 }, opts);
@@ -47,6 +50,13 @@ const alert = new Schema({
   level: text,
   message: text,
   readAt: Date,
+  emailStatus: {
+    type: String,
+    enum: ['sent', 'failed', 'not_configured', 'skipped'],
+    default: 'not_configured',
+  },
+  emailError: { type: String, default: '' },
+  emailSentAt: Date,
 }, opts);
 // Hal digniin heer kasta; haddii taariikhda la saxo, mid cusub ayaa la oggol yahay.
 alert.index({ batchId: 1, level: 1, expiryDate: 1 }, { unique: true });
@@ -56,8 +66,60 @@ const actionLog = new Schema({
   userId: ref('User'),
   batchId: ref('Batch'),
   action: text,
+  type: { type: String, default: '' },
+  previousQuantity: Number,
+  newQuantity: Number,
+  source: { type: String, enum: ['user', 'agent_confirmed'], default: 'user' },
   note: String,
 }, opts);
+
+const jobRun = new Schema({
+  jobName: { type: String, required: true, default: 'daily_expiry' },
+  runDate: { type: String, required: true }, // YYYY-MM-DD in Africa/Mogadishu
+  startedAt: { type: Date, required: true },
+  finishedAt: Date,
+  status: { type: String, enum: ['running', 'success', 'failed'], default: 'running' },
+  alertsCreated: { type: Number, default: 0 },
+  emailsSent: { type: Number, default: 0 },
+  emailsFailed: { type: Number, default: 0 },
+  error: { type: String, default: '' },
+}, opts);
+jobRun.index({ jobName: 1, runDate: 1 });
+
+const errorLog = new Schema({
+  context: { type: String, required: true },
+  message: { type: String, required: true },
+  stack: { type: String, default: '' },
+  pharmacyId: { type: Schema.Types.ObjectId, ref: 'Pharmacy' },
+  userId: { type: Schema.Types.ObjectId, ref: 'User' },
+  meta: { type: Schema.Types.Mixed },
+}, opts);
+
+const dailySummary = new Schema({
+  pharmacyId: ref('Pharmacy'),
+  dateKey: { type: String, required: true },
+  summaryText: { type: String, required: true },
+  source: {
+    type: String,
+    enum: ['gemini', 'template', 'not_configured', 'rate_limited'],
+    required: true,
+  },
+  error: { type: String, default: '' },
+}, opts);
+dailySummary.index({ pharmacyId: 1, dateKey: 1 }, { unique: true });
+
+const agentProposal = new Schema({
+  pharmacyId: ref('Pharmacy'),
+  createdBy: ref('User'),
+  batchId: ref('Batch'),
+  type: { type: String, enum: ['set_quantity', 'finished', 'removed'], required: true },
+  quantity: { type: Number, min: 0, validate: { validator: v => v == null || Number.isInteger(v) } },
+  note: { type: String, trim: true, default: '' },
+  status: { type: String, enum: ['pending', 'confirmed', 'cancelled'], default: 'pending' },
+  resolvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  resolvedAt: Date,
+}, opts);
+agentProposal.index({ pharmacyId: 1, status: 1, createdAt: -1 });
 
 module.exports = {
   Pharmacy: model('Pharmacy', pharmacy),
@@ -66,4 +128,8 @@ module.exports = {
   Batch: model('Batch', batch),
   Alert: model('Alert', alert),
   ActionLog: model('ActionLog', actionLog),
+  JobRun: model('JobRun', jobRun),
+  ErrorLog: model('ErrorLog', errorLog),
+  DailySummary: model('DailySummary', dailySummary),
+  AgentProposal: model('AgentProposal', agentProposal),
 };

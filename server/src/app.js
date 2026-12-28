@@ -1,0 +1,1270 @@
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const multer = require('multer');
+const mongoose = require('mongoose');
+
+const {
+  Pharmacy,
+  User,
+  Medicine,
+  Batch,
+  Alert,
+  ActionLog,
+  JobRun,
+  ErrorLog,
+  DailySummary,
+  AgentProposal,
+} = require('../models');
+const { parseExpiry, mogadishuDateKey, formatUtcDate } = require('../expiry');
+const { getConfig, isEmailConfigured, isGeminiConfigured } = require('./config');
+const {
+  hashPassword,
+  verifyPassword,
+  signToken,
+  requireAuth,
+  requireRole,
+  requireWritableSubscription,
+} = require('./auth');
+const { errorHandler } = require('./errors');
+const { runExpiryJob, checkJobWarning } = require('./jobs');
+const { generateSomaliSummary, scanMedicineImage } = require('./gemini');
+const {
+  enrichBatch,
+  getEnrichedBatches,
+  summarizeBatches,
+  applyStockAction,
+  escapeRegex,
+  isValidEmail,
+  parseThresholds,
+  filterReportItems,
+} = require('./helpers');
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+    if (allowed.includes(file.mimetype)) return cb(null, true);
+    return cb(new Error('INVALID_FILE_TYPE'));
+  },
+});
+
+function createApp() {
+  const cfg = getConfig();
+  const app = express();
+
+  app.disable('x-powered-by');
+  app.use(helmet());
+  app.use(cors({
+    origin(origin, cb) {
+      // Allow same-origin / curl / mobile proxy requests without Origin header.
+      if (!origin) return cb(null, true);
+      if (cfg.clientOrigins.includes(origin)) return cb(null, true);
+      return cb(null, false);
+    },
+    credentials: false,
+  }));
+  app.use(express.json({ limit: '1mb' }));
+
+  const loginLimiter = rateLimit({
+    windowMs: cfg.loginRateLimitWindowMs,
+    max: cfg.loginRateLimitMax,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'RATE_LIMITED', message: 'Too many login attempts. Please try again later.' },
+  });
+
+  // Public health endpoint (never exposes secrets).
+  app.get('/api/health', async (_req, res, next) => {
+    try {
+      const dbOk = mongoose.connection.readyState === 1;
+      const jobWarning = dbOk ? await checkJobWarning() : { warning: true, reason: 'db_disconnected' };
+      return res.json({
+        ok: dbOk,
+        db: dbOk ? 'connected' : 'disconnected',
+        emailConfigured: isEmailConfigured(cfg),
+        geminiConfigured: isGeminiConfigured(cfg),
+        jobWarning,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Auth routes (B2, X2)
+  app.post('/api/auth/login', loginLimiter, async (req, res, next) => {
+    try {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+      if (!email || !password) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Email and password are required' });
+      }
+
+      const user = await User.findOne({ email }).select('+passwordHash').lean();
+      if (!user || !verifyPassword(password, user.passwordHash)) {
+        return res.status(401).json({ error: 'INVALID_CREDENTIALS', message: 'Invalid email or password' });
+      }
+      if (user.active === false) {
+        return res.status(403).json({ error: 'ACCOUNT_DISABLED', message: 'Account is disabled' });
+      }
+
+      let pharmacy = null;
+      if (user.role !== 'admin') {
+        pharmacy = await Pharmacy.findById(user.pharmacyId).lean();
+        if (!pharmacy || pharmacy.active === false) {
+          return res.status(403).json({ error: 'PHARMACY_DISABLED', message: 'Pharmacy is inactive' });
+        }
+      }
+
+      const token = signToken(user);
+      return res.json({
+        token,
+        user: {
+          id: String(user._id),
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          pharmacyId: user.pharmacyId ? String(user.pharmacyId) : null,
+        },
+        pharmacy: pharmacy ? {
+          id: String(pharmacy._id),
+          name: pharmacy.name,
+          city: pharmacy.city,
+          subscriptionStatus: pharmacy.subscriptionStatus,
+          thresholds: pharmacy.thresholds,
+          alertEmail: pharmacy.alertEmail || '',
+        } : null,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/auth/me', requireAuth, async (req, res) => {
+    return res.json({
+      user: req.user,
+      pharmacy: req.pharmacy ? {
+        id: String(req.pharmacy._id),
+        name: req.pharmacy.name,
+        city: req.pharmacy.city,
+        subscriptionStatus: req.pharmacy.subscriptionStatus,
+        thresholds: req.pharmacy.thresholds,
+        alertEmail: req.pharmacy.alertEmail || '',
+      } : null,
+      integrations: {
+        emailConfigured: isEmailConfigured(getConfig()),
+        geminiConfigured: isGeminiConfigured(getConfig()),
+      },
+    });
+  });
+
+  app.post('/api/auth/change-password', requireAuth, async (req, res, next) => {
+    try {
+      const currentPassword = String(req.body?.currentPassword || '');
+      const newPassword = String(req.body?.newPassword || '');
+      if (newPassword.length < 8) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'New password must be at least 8 characters' });
+      }
+      const user = await User.findById(req.user.id).select('+passwordHash');
+      if (!user || !verifyPassword(currentPassword, user.passwordHash)) {
+        return res.status(401).json({ error: 'INVALID_CREDENTIALS', message: 'Current password is incorrect' });
+      }
+      user.passwordHash = hashPassword(newPassword);
+      await user.save();
+      return res.json({ ok: true });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Owner staff management (B2)
+  app.get('/api/staff', requireAuth, requireRole('owner'), async (req, res, next) => {
+    try {
+      const users = await User.find({ pharmacyId: req.user.pharmacyId, role: 'employee' })
+        .sort({ createdAt: -1 })
+        .lean();
+      return res.json({
+        items: users.map(u => ({
+          id: String(u._id),
+          name: u.name,
+          email: u.email,
+          role: u.role,
+          active: u.active !== false,
+          createdAt: u.createdAt,
+        })),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/staff', requireAuth, requireRole('owner'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const name = String(req.body?.name || '').trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+      if (!name || !isValidEmail(email) || password.length < 8) {
+        return res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'Name, valid email, and password (min 8 chars) are required',
+        });
+      }
+      const user = await User.create({
+        pharmacyId: req.user.pharmacyId,
+        name,
+        email,
+        passwordHash: hashPassword(password),
+        role: 'employee',
+        active: true,
+      });
+      return res.status(201).json({
+        item: {
+          id: String(user._id),
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          active: user.active,
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.patch('/api/staff/:id', requireAuth, requireRole('owner'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const update = {};
+      if (typeof req.body?.active === 'boolean') update.active = req.body.active;
+      if (typeof req.body?.name === 'string' && req.body.name.trim()) update.name = req.body.name.trim();
+      if (Object.keys(update).length === 0) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'No valid fields to update' });
+      }
+      const user = await User.findOneAndUpdate(
+        { _id: req.params.id, pharmacyId: req.user.pharmacyId, role: 'employee' },
+        { $set: update },
+        { returnDocument: 'after' }
+      ).lean();
+      if (!user) return res.status(404).json({ error: 'NOT_FOUND', message: 'Employee not found' });
+      return res.json({
+        item: {
+          id: String(user._id),
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          active: user.active !== false,
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/staff/:id/reset-password', requireAuth, requireRole('owner'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const newPassword = String(req.body?.newPassword || '');
+      if (newPassword.length < 8) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Password must be at least 8 characters' });
+      }
+      const user = await User.findOne({
+        _id: req.params.id,
+        pharmacyId: req.user.pharmacyId,
+        role: 'employee',
+      });
+      if (!user) return res.status(404).json({ error: 'NOT_FOUND', message: 'Employee not found' });
+      user.passwordHash = hashPassword(newPassword);
+      await user.save();
+      return res.json({ ok: true });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Admin SaaS management (B2, M2, M4)
+  app.get('/api/admin/pharmacies', requireAuth, requireRole('admin'), async (_req, res, next) => {
+    try {
+      const pharmacies = await Pharmacy.find().sort({ createdAt: -1 }).lean();
+      return res.json({
+        items: pharmacies.map(p => ({
+          id: String(p._id),
+          name: p.name,
+          city: p.city,
+          alertEmail: p.alertEmail || '',
+          thresholds: p.thresholds,
+          active: p.active !== false,
+          subscriptionStatus: p.subscriptionStatus || 'active',
+          createdAt: p.createdAt,
+        })),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/admin/pharmacies', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const name = String(req.body?.name || '').trim();
+      const city = String(req.body?.city || 'Hargeysa').trim();
+      const alertEmail = String(req.body?.alertEmail || '').trim().toLowerCase();
+      const subscriptionStatus = req.body?.subscriptionStatus === 'unpaid' ? 'unpaid' : 'active';
+      const thresholds = req.body?.thresholds ? parseThresholds(req.body.thresholds) : [7, 30, 60, 90];
+
+      const ownerName = String(req.body?.owner?.name || '').trim();
+      const ownerEmail = String(req.body?.owner?.email || '').trim().toLowerCase();
+      const ownerPassword = String(req.body?.owner?.password || '');
+
+      if (!name || !ownerName || !isValidEmail(ownerEmail) || ownerPassword.length < 8) {
+        return res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'Pharmacy name and valid owner name, email, and password (min 8 chars) are required',
+        });
+      }
+      if (!thresholds) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid thresholds' });
+      }
+      if (alertEmail && !isValidEmail(alertEmail)) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid alertEmail' });
+      }
+
+      const existingOwner = await User.findOne({ email: ownerEmail }).lean();
+      if (existingOwner) {
+        return res.status(409).json({ error: 'DUPLICATE', message: 'Owner email already exists' });
+      }
+
+      const pharmacy = await Pharmacy.create({
+        name,
+        city,
+        alertEmail,
+        thresholds,
+        active: true,
+        subscriptionStatus,
+      });
+
+      let owner;
+      try {
+        owner = await User.create({
+          pharmacyId: pharmacy._id,
+          name: ownerName,
+          email: ownerEmail,
+          passwordHash: hashPassword(ownerPassword),
+          role: 'owner',
+          active: true,
+        });
+      } catch (err) {
+        await Pharmacy.deleteOne({ _id: pharmacy._id });
+        throw err;
+      }
+
+      return res.status(201).json({
+        pharmacy: {
+          id: String(pharmacy._id),
+          name: pharmacy.name,
+          city: pharmacy.city,
+          alertEmail: pharmacy.alertEmail,
+          thresholds: pharmacy.thresholds,
+          active: pharmacy.active,
+          subscriptionStatus: pharmacy.subscriptionStatus,
+        },
+        owner: {
+          id: String(owner._id),
+          name: owner.name,
+          email: owner.email,
+          role: owner.role,
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.patch('/api/admin/pharmacies/:id', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const update = {};
+      if (typeof req.body?.name === 'string' && req.body.name.trim()) update.name = req.body.name.trim();
+      if (typeof req.body?.city === 'string' && req.body.city.trim()) update.city = req.body.city.trim();
+      if (typeof req.body?.active === 'boolean') update.active = req.body.active;
+      if (req.body?.subscriptionStatus === 'active' || req.body?.subscriptionStatus === 'unpaid') {
+        update.subscriptionStatus = req.body.subscriptionStatus;
+      }
+      if (typeof req.body?.alertEmail === 'string') {
+        const em = req.body.alertEmail.trim().toLowerCase();
+        if (em && !isValidEmail(em)) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid alertEmail' });
+        }
+        update.alertEmail = em;
+      }
+      if (req.body?.thresholds !== undefined) {
+        const th = parseThresholds(req.body.thresholds);
+        if (!th) return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid thresholds' });
+        update.thresholds = th;
+      }
+      if (Object.keys(update).length === 0) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'No valid fields to update' });
+      }
+      const pharmacy = await Pharmacy.findByIdAndUpdate(req.params.id, { $set: update }, { returnDocument: 'after' }).lean();
+      if (!pharmacy) return res.status(404).json({ error: 'NOT_FOUND', message: 'Pharmacy not found' });
+      return res.json({
+        item: {
+          id: String(pharmacy._id),
+          name: pharmacy.name,
+          city: pharmacy.city,
+          alertEmail: pharmacy.alertEmail || '',
+          thresholds: pharmacy.thresholds,
+          active: pharmacy.active !== false,
+          subscriptionStatus: pharmacy.subscriptionStatus || 'active',
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/admin/users', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const filter = {};
+      if (req.query.pharmacyId) filter.pharmacyId = req.query.pharmacyId;
+      const users = await User.find(filter).sort({ createdAt: -1 }).lean();
+      return res.json({
+        items: users.map(u => ({
+          id: String(u._id),
+          pharmacyId: u.pharmacyId ? String(u.pharmacyId) : null,
+          name: u.name,
+          email: u.email,
+          role: u.role,
+          active: u.active !== false,
+        })),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/admin/users/:id/reset-password', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const newPassword = String(req.body?.newPassword || '');
+      if (newPassword.length < 8) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Password must be at least 8 characters' });
+      }
+      const user = await User.findById(req.params.id);
+      if (!user) return res.status(404).json({ error: 'NOT_FOUND', message: 'User not found' });
+      user.passwordHash = hashPassword(newPassword);
+      await user.save();
+      return res.json({ ok: true });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/admin/jobs', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const limit = Math.min(Math.max(Number(req.query.limit || 20), 1), 100);
+      const jobs = await JobRun.find().sort({ startedAt: -1 }).limit(limit).lean();
+      const warning = await checkJobWarning();
+      return res.json({ items: jobs, warning });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/admin/errors', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const limit = Math.min(Math.max(Number(req.query.limit || 30), 1), 100);
+      const items = await ErrorLog.find().sort({ createdAt: -1 }).limit(limit).lean();
+      return res.json({ items });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Medicines & Batches (B3)
+  app.get('/api/medicines', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const filter = { pharmacyId: req.user.pharmacyId };
+      if (req.query.q) {
+        filter.name = new RegExp(escapeRegex(req.query.q), 'i');
+      }
+      const items = await Medicine.find(filter).sort({ name: 1 }).lean();
+      return res.json({
+        items: items.map(m => ({
+          id: String(m._id),
+          name: m.name,
+          strength: m.strength || '',
+          category: m.category,
+        })),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/medicines', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const name = String(req.body?.name || '').trim();
+      const category = String(req.body?.category || '').trim();
+      const strength = String(req.body?.strength || '').trim();
+      if (!name || !category) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Medicine name and category are required' });
+      }
+      const med = await Medicine.create({
+        pharmacyId: req.user.pharmacyId,
+        name,
+        strength,
+        category,
+      });
+      return res.status(201).json({
+        item: {
+          id: String(med._id),
+          name: med.name,
+          strength: med.strength,
+          category: med.category,
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/batches', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      let items = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
+
+      const status = req.query.status;
+      if (status && ['active', 'removed', 'finished'].includes(status)) {
+        items = items.filter(i => i.status === status);
+      } else if (req.query.includeInactive !== 'true') {
+        items = items.filter(i => i.status === 'active');
+      }
+
+      if (req.query.level && ['expired', 'urgent', 'soon', 'normal'].includes(req.query.level)) {
+        items = items.filter(i => i.bucket === req.query.level);
+      }
+      if (req.query.includeExpired === 'false') {
+        items = items.filter(i => !i.isExpired);
+      }
+      if (req.query.category) {
+        const cat = String(req.query.category).trim().toLowerCase();
+        items = items.filter(i => i.category.toLowerCase() === cat);
+      }
+      if (req.query.q) {
+        const q = String(req.query.q).trim().toLowerCase();
+        items = items.filter(i =>
+          i.medicineName.toLowerCase().includes(q) ||
+          i.batchNo.toLowerCase().includes(q) ||
+          i.supplier.toLowerCase().includes(q)
+        );
+      }
+
+      const availableQuantity = items.reduce((s, i) => s + i.availableQuantity, 0);
+      const expiredQuantity = items.reduce((s, i) => s + i.expiredQuantity, 0);
+      return res.json({ items, availableQuantity, expiredQuantity });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/batches/:id', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const batch = await Batch.findOne({ _id: req.params.id, pharmacyId: req.user.pharmacyId }).lean();
+      if (!batch) return res.status(404).json({ error: 'NOT_FOUND', message: 'Batch not found' });
+      const med = await Medicine.findOne({ _id: batch.medicineId, pharmacyId: req.user.pharmacyId }).lean();
+      const medById = new Map(med ? [[String(med._id), med]] : []);
+      return res.json({ item: enrichBatch(batch, medById, req.pharmacy?.thresholds) });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/batches', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const medicineName = String(req.body?.medicineName || '').trim();
+      const category = String(req.body?.category || '').trim();
+      const strength = String(req.body?.strength || '').trim();
+      const batchNo = String(req.body?.batchNo || '').trim().toUpperCase();
+      const quantity = Number(req.body?.quantity);
+      const expiryRaw = String(req.body?.expiryDate || '').trim();
+      const expiryDate = parseExpiry(expiryRaw);
+      const supplier = String(req.body?.supplier || '').trim();
+
+      let purchasePrice = undefined;
+      if (req.body?.purchasePrice !== undefined && req.body?.purchasePrice !== '' && req.body?.purchasePrice !== null) {
+        const parsedPrice = Number(req.body.purchasePrice);
+        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Purchase price must be 0 or greater' });
+        }
+        purchasePrice = parsedPrice;
+      }
+
+      if (!medicineName || !category || !batchNo) {
+        return res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'medicineName, category, and batchNo are required',
+        });
+      }
+      if (!Number.isInteger(quantity) || quantity < 0) {
+        return res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'quantity must be a non-negative integer',
+        });
+      }
+      if (!expiryDate) {
+        return res.status(400).json({
+          error: 'INVALID_EXPIRY',
+          message: 'expiryDate must be YYYY-MM or YYYY-MM-DD',
+        });
+      }
+
+      // Find or create medicine within this pharmacy (case-insensitive name + strength match).
+      let med = await Medicine.findOne({
+        pharmacyId: req.user.pharmacyId,
+        name: medicineName,
+        strength,
+      }).collation({ locale: 'en', strength: 2 });
+
+      if (!med) {
+        med = await Medicine.create({
+          pharmacyId: req.user.pharmacyId,
+          name: medicineName, // stored exactly as entered
+          strength,
+          category,
+        });
+      }
+
+      const batch = await Batch.create({
+        pharmacyId: req.user.pharmacyId,
+        medicineId: med._id,
+        batchNo,
+        quantity,
+        expiryDate,
+        supplier,
+        purchasePrice,
+        status: quantity === 0 ? 'finished' : 'active',
+      });
+
+      const medById = new Map([[String(med._id), med.toObject()]]);
+      return res.status(201).json({
+        item: enrichBatch(batch.toObject(), medById, req.pharmacy?.thresholds),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.patch('/api/batches/:id', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const update = {};
+      if (req.body?.expiryDate !== undefined) {
+        const parsed = parseExpiry(req.body.expiryDate);
+        if (!parsed) {
+          return res.status(400).json({ error: 'INVALID_EXPIRY', message: 'expiryDate must be YYYY-MM or YYYY-MM-DD' });
+        }
+        update.expiryDate = parsed;
+      }
+      if (typeof req.body?.supplier === 'string') update.supplier = req.body.supplier.trim();
+      if (typeof req.body?.batchNo === 'string' && req.body.batchNo.trim()) {
+        update.batchNo = req.body.batchNo.trim().toUpperCase();
+      }
+      if (req.body?.purchasePrice !== undefined) {
+        if (req.body.purchasePrice === '' || req.body.purchasePrice === null) {
+          update.$unset = { purchasePrice: 1 };
+        } else {
+          const p = Number(req.body.purchasePrice);
+          if (!Number.isFinite(p) || p < 0) {
+            return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Purchase price must be 0 or greater' });
+          }
+          update.purchasePrice = p;
+        }
+      }
+
+      const $unset = update.$unset;
+      delete update.$unset;
+      const mongoUpdate = {};
+      if (Object.keys(update).length > 0) mongoUpdate.$set = update;
+      if ($unset) mongoUpdate.$unset = $unset;
+      if (Object.keys(mongoUpdate).length === 0) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'No valid fields to update' });
+      }
+
+      const batch = await Batch.findOneAndUpdate(
+        { _id: req.params.id, pharmacyId: req.user.pharmacyId },
+        mongoUpdate,
+        { returnDocument: 'after' }
+      ).lean();
+      if (!batch) return res.status(404).json({ error: 'NOT_FOUND', message: 'Batch not found' });
+      const med = await Medicine.findOne({ _id: batch.medicineId, pharmacyId: req.user.pharmacyId }).lean();
+      const medById = new Map(med ? [[String(med._id), med]] : []);
+      return res.json({ item: enrichBatch(batch, medById, req.pharmacy?.thresholds) });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Stock actions & ActionLog (B4)
+  app.post('/api/batches/:id/actions', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      if (req.body?.confirm !== true) {
+        return res.status(400).json({
+          error: 'CONFIRMATION_REQUIRED',
+          message: 'Explicit human confirmation (confirm: true) is required',
+        });
+      }
+      const result = await applyStockAction({
+        pharmacyId: req.user.pharmacyId,
+        userId: req.user.id,
+        batchId: req.params.id,
+        type: req.body?.type,
+        quantity: req.body?.quantity,
+        note: req.body?.note,
+        source: 'user',
+      });
+      if (!result.ok) {
+        return res.status(result.status).json({ error: result.error, message: result.message });
+      }
+      const med = await Medicine.findOne({ _id: result.batch.medicineId, pharmacyId: req.user.pharmacyId }).lean();
+      const medById = new Map(med ? [[String(med._id), med]] : []);
+      return res.json({
+        item: enrichBatch(result.batch.toObject(), medById, req.pharmacy?.thresholds),
+        actionLog: {
+          id: String(result.log._id),
+          action: result.log.action,
+          type: result.log.type,
+          previousQuantity: result.log.previousQuantity,
+          newQuantity: result.log.newQuantity,
+          source: result.log.source,
+          note: result.log.note || '',
+          createdAt: result.log.createdAt,
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/actions', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const filter = { pharmacyId: req.user.pharmacyId };
+      if (req.query.batchId) filter.batchId = req.query.batchId;
+      const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 200);
+
+      const logs = await ActionLog.find(filter).sort({ createdAt: -1 }).limit(limit).lean();
+      const userIds = [...new Set(logs.map(l => String(l.userId)))];
+      const batchIds = [...new Set(logs.map(l => String(l.batchId)))];
+      const [users, batches] = await Promise.all([
+        User.find({ _id: { $in: userIds }, pharmacyId: req.user.pharmacyId }).lean(),
+        Batch.find({ _id: { $in: batchIds }, pharmacyId: req.user.pharmacyId }).lean(),
+      ]);
+      const meds = await Medicine.find({
+        _id: { $in: batches.map(b => b.medicineId) },
+        pharmacyId: req.user.pharmacyId,
+      }).lean();
+
+      const userMap = new Map(users.map(u => [String(u._id), u.name]));
+      const medMap = new Map(meds.map(m => [String(m._id), m.name]));
+      const batchMap = new Map(batches.map(b => [String(b._id), { batchNo: b.batchNo, medicineName: medMap.get(String(b.medicineId)) || '' }]));
+
+      return res.json({
+        items: logs.map(l => {
+          const bInfo = batchMap.get(String(l.batchId)) || {};
+          return {
+            id: String(l._id),
+            batchId: String(l.batchId),
+            batchNo: bInfo.batchNo || '',
+            medicineName: bInfo.medicineName || '',
+            userName: userMap.get(String(l.userId)) || '',
+            action: l.action,
+            type: l.type || '',
+            previousQuantity: l.previousQuantity,
+            newQuantity: l.newQuantity,
+            source: l.source || 'user',
+            note: l.note || '',
+            createdAt: l.createdAt,
+          };
+        }),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Alerts & settings (B5, B6)
+  app.get('/api/alerts', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const filter = { pharmacyId: req.user.pharmacyId };
+      if (req.query.unread === 'true') filter.readAt = null;
+      if (req.query.level) filter.level = String(req.query.level);
+
+      const alerts = await Alert.find(filter).sort({ createdAt: -1 }).limit(200).lean();
+      const batchIds = [...new Set(alerts.map(a => String(a.batchId)))];
+      const batches = await Batch.find({ _id: { $in: batchIds }, pharmacyId: req.user.pharmacyId }).lean();
+      const meds = await Medicine.find({
+        _id: { $in: batches.map(b => b.medicineId) },
+        pharmacyId: req.user.pharmacyId,
+      }).lean();
+      const medMap = new Map(meds.map(m => [String(m._id), m]));
+      const batchMap = new Map(batches.map(b => [String(b._id), b]));
+
+      return res.json({
+        emailConfigured: isEmailConfigured(getConfig()),
+        items: alerts.map(a => {
+          const b = batchMap.get(String(a.batchId));
+          const med = b ? medMap.get(String(b.medicineId)) : null;
+          return {
+            id: String(a._id),
+            batchId: String(a.batchId),
+            medicineName: med ? med.name : '',
+            batchNo: b ? b.batchNo : '',
+            expiryDate: formatUtcDate(a.expiryDate),
+            level: a.level === 'expired' ? 'expired' : Number(a.level),
+            message: a.message,
+            readAt: a.readAt || null,
+            emailStatus: a.emailStatus || 'not_configured',
+            emailError: a.emailError || '',
+            createdAt: a.createdAt,
+          };
+        }),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.patch('/api/alerts/:id/read', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const alert = await Alert.findOneAndUpdate(
+        { _id: req.params.id, pharmacyId: req.user.pharmacyId },
+        { $set: { readAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      if (!alert) return res.status(404).json({ error: 'NOT_FOUND', message: 'Alert not found' });
+      return res.json({ ok: true, id: String(alert._id), readAt: alert.readAt });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/alerts/run', requireAuth, requireRole('owner', 'admin'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const result = await runExpiryJob({
+        pharmacyId: req.user.role === 'admin' ? null : req.user.pharmacyId,
+        recordJobRun: true,
+        sendEmails: true,
+      });
+      return res.json(result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/settings', requireAuth, requireRole('owner', 'employee'), async (req, res) => {
+    return res.json({
+      thresholds: req.pharmacy?.thresholds || [7, 30, 60, 90],
+      alertEmail: req.pharmacy?.alertEmail || '',
+      subscriptionStatus: req.pharmacy?.subscriptionStatus || 'active',
+      emailConfigured: isEmailConfigured(getConfig()),
+      geminiConfigured: isGeminiConfigured(getConfig()),
+    });
+  });
+
+  app.patch('/api/settings', requireAuth, requireRole('owner'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const update = {};
+      if (req.body?.thresholds !== undefined) {
+        const th = parseThresholds(req.body.thresholds);
+        if (!th) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Thresholds must be 1–8 integers (0–365)' });
+        }
+        update.thresholds = th;
+      }
+      if (typeof req.body?.alertEmail === 'string') {
+        const em = req.body.alertEmail.trim().toLowerCase();
+        if (em && !isValidEmail(em)) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid alertEmail' });
+        }
+        update.alertEmail = em;
+      }
+      if (Object.keys(update).length === 0) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'No valid settings to update' });
+      }
+      const pharmacy = await Pharmacy.findByIdAndUpdate(req.user.pharmacyId, { $set: update }, { returnDocument: 'after' }).lean();
+      return res.json({
+        thresholds: pharmacy.thresholds,
+        alertEmail: pharmacy.alertEmail || '',
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Dashboard & Reports (F3, R1)
+  app.get('/api/dashboard', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const items = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
+      const summary = summarizeBatches(items);
+      const [unreadAlerts, jobWarning, latestSummary] = await Promise.all([
+        Alert.countDocuments({ pharmacyId: req.user.pharmacyId, readAt: null }),
+        checkJobWarning(),
+        DailySummary.findOne({ pharmacyId: req.user.pharmacyId }).sort({ dateKey: -1 }).lean(),
+      ]);
+
+      return res.json({
+        ...summary,
+        unreadAlerts,
+        jobWarning,
+        latestSummary: latestSummary ? {
+          dateKey: latestSummary.dateKey,
+          summaryText: latestSummary.summaryText,
+          source: latestSummary.source,
+          error: latestSummary.error || '',
+        } : null,
+        integrations: {
+          emailConfigured: isEmailConfigured(getConfig()),
+          geminiConfigured: isGeminiConfigured(getConfig()),
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/reports/expiry', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const all = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
+      const filtered = filterReportItems(all, {
+        level: req.query.level,
+        from: req.query.from,
+        to: req.query.to,
+        category: req.query.category,
+        supplier: req.query.supplier,
+        includeNormal: req.query.includeNormal === 'true',
+      });
+
+      const availableQuantity = filtered.reduce((s, i) => s + i.availableQuantity, 0);
+      const expiredQuantity = filtered.reduce((s, i) => s + i.expiredQuantity, 0);
+      const valueAtRisk = filtered
+        .filter(i => i.bucket !== 'normal')
+        .reduce((s, i) => s + i.quantity * (i.purchasePrice || 0), 0);
+      const missingPrice = filtered.filter(i => i.purchasePrice == null).length;
+
+      return res.json({
+        items: filtered,
+        availableQuantity,
+        expiredQuantity,
+        totalQuantity: availableQuantity + expiredQuantity,
+        valueAtRisk: Number(valueAtRisk.toFixed(2)),
+        missingPrice,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Agent read-only tools (A1, X4 — pharmacyId always from req.user, body pharmacyId ignored)
+  app.post('/api/agent/tools/expiring', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const withinDays = req.body?.withinDays != null ? Number(req.body.withinDays) : 30;
+      const clampedDays = Number.isFinite(withinDays) ? Math.min(Math.max(Math.floor(withinDays), 0), 365) : 30;
+      const items = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
+      const expiring = items.filter(i => i.status === 'active' && i.quantity > 0 && i.days <= clampedDays);
+      return res.json({
+        tool: 'expiring',
+        withinDays: clampedDays,
+        dataAsPassiveRecords: true,
+        items: expiring,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/agent/tools/actions', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const limit = Math.min(Math.max(Number(req.body?.limit || 20), 1), 100);
+      const logs = await ActionLog.find({ pharmacyId: req.user.pharmacyId })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .lean();
+      return res.json({
+        tool: 'actions',
+        dataAsPassiveRecords: true,
+        items: logs.map(l => ({
+          id: String(l._id),
+          batchId: String(l.batchId),
+          action: l.action,
+          type: l.type || '',
+          previousQuantity: l.previousQuantity,
+          newQuantity: l.newQuantity,
+          source: l.source || 'user',
+          note: l.note || '',
+          createdAt: l.createdAt,
+        })),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/agent/tools/report', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const all = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
+      const filtered = filterReportItems(all, {
+        level: req.body?.level,
+        from: req.body?.from,
+        to: req.body?.to,
+        category: req.body?.category,
+        supplier: req.body?.supplier,
+        includeNormal: req.body?.includeNormal === true,
+      });
+      const valueAtRisk = filtered
+        .filter(i => i.bucket !== 'normal')
+        .reduce((s, i) => s + i.quantity * (i.purchasePrice || 0), 0);
+      const missingPrice = filtered.filter(i => i.purchasePrice == null).length;
+      return res.json({
+        tool: 'report',
+        dataAsPassiveRecords: true,
+        valueAtRisk: Number(valueAtRisk.toFixed(2)),
+        missingPrice,
+        items: filtered,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Agent daily Somali summary (A2)
+  app.get('/api/agent/summary', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const summary = await DailySummary.findOne({ pharmacyId: req.user.pharmacyId })
+        .sort({ dateKey: -1 })
+        .lean();
+      return res.json({
+        geminiConfigured: isGeminiConfigured(getConfig()),
+        summary: summary ? {
+          dateKey: summary.dateKey,
+          summaryText: summary.summaryText,
+          source: summary.source,
+          error: summary.error || '',
+        } : null,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/agent/summary/generate', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const items = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
+      const snapshot = summarizeBatches(items);
+      const dateKey = mogadishuDateKey();
+      const generated = await generateSomaliSummary(snapshot);
+
+      const saved = await DailySummary.findOneAndUpdate(
+        { pharmacyId: req.user.pharmacyId, dateKey },
+        {
+          $set: {
+            summaryText: generated.summaryText,
+            source: generated.source,
+            error: generated.error || '',
+          },
+        },
+        { upsert: true, returnDocument: 'after' }
+      ).lean();
+
+      return res.json({
+        summary: {
+          dateKey: saved.dateKey,
+          summaryText: saved.summaryText,
+          source: saved.source,
+          error: saved.error || '',
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Agent proposals — NEVER modify stock until explicitly confirmed (A3)
+  app.get('/api/agent/proposals', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const proposals = await AgentProposal.find({
+        pharmacyId: req.user.pharmacyId,
+        status: 'pending',
+      }).sort({ createdAt: -1 }).lean();
+
+      const batches = await Batch.find({
+        _id: { $in: proposals.map(p => p.batchId) },
+        pharmacyId: req.user.pharmacyId,
+      }).lean();
+      const meds = await Medicine.find({
+        _id: { $in: batches.map(b => b.medicineId) },
+        pharmacyId: req.user.pharmacyId,
+      }).lean();
+      const medMap = new Map(meds.map(m => [String(m._id), m.name]));
+      const batchMap = new Map(batches.map(b => [String(b._id), b]));
+
+      return res.json({
+        items: proposals.map(p => {
+          const b = batchMap.get(String(p.batchId));
+          return {
+            id: String(p._id),
+            batchId: String(p.batchId),
+            batchNo: b ? b.batchNo : '',
+            medicineName: b ? (medMap.get(String(b.medicineId)) || '') : '',
+            type: p.type,
+            quantity: p.quantity ?? null,
+            note: p.note || '',
+            status: p.status,
+            createdAt: p.createdAt,
+          };
+        }),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/agent/proposals', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const { batchId, type, quantity, note } = req.body || {};
+      if (!['set_quantity', 'finished', 'removed'].includes(type)) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid action type' });
+      }
+      if (type === 'set_quantity') {
+        const q = Number(quantity);
+        if (!Number.isInteger(q) || q < 0) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Quantity must be a non-negative integer' });
+        }
+      }
+      const batch = await Batch.findOne({ _id: batchId, pharmacyId: req.user.pharmacyId }).lean();
+      if (!batch) return res.status(404).json({ error: 'NOT_FOUND', message: 'Batch not found' });
+
+      const proposal = await AgentProposal.create({
+        pharmacyId: req.user.pharmacyId,
+        createdBy: req.user.id,
+        batchId: batch._id,
+        type,
+        quantity: type === 'set_quantity' ? Number(quantity) : undefined,
+        note: typeof note === 'string' ? note.trim().slice(0, 300) : '',
+        status: 'pending',
+      });
+
+      return res.status(201).json({
+        item: {
+          id: String(proposal._id),
+          batchId: String(proposal.batchId),
+          type: proposal.type,
+          quantity: proposal.quantity ?? null,
+          note: proposal.note,
+          status: proposal.status,
+        },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/agent/proposals/:id/confirm', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      if (req.body?.confirm !== true) {
+        return res.status(400).json({
+          error: 'CONFIRMATION_REQUIRED',
+          message: 'Explicit human confirmation (confirm: true) is required',
+        });
+      }
+      const proposal = await AgentProposal.findOne({
+        _id: req.params.id,
+        pharmacyId: req.user.pharmacyId,
+      });
+      if (!proposal) return res.status(404).json({ error: 'NOT_FOUND', message: 'Proposal not found' });
+      if (proposal.status !== 'pending') {
+        return res.status(409).json({ error: 'ALREADY_RESOLVED', message: 'Proposal is already resolved' });
+      }
+
+      const result = await applyStockAction({
+        pharmacyId: req.user.pharmacyId,
+        userId: req.user.id,
+        batchId: proposal.batchId,
+        type: proposal.type,
+        quantity: proposal.quantity,
+        note: proposal.note,
+        source: 'agent_confirmed',
+      });
+      if (!result.ok) {
+        return res.status(result.status).json({ error: result.error, message: result.message });
+      }
+
+      proposal.status = 'confirmed';
+      proposal.resolvedBy = req.user.id;
+      proposal.resolvedAt = new Date();
+      await proposal.save();
+
+      return res.json({
+        ok: true,
+        proposalId: String(proposal._id),
+        actionLogId: String(result.log._id),
+        newQuantity: result.batch.quantity,
+        batchStatus: result.batch.status,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/agent/proposals/:id/cancel', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const proposal = await AgentProposal.findOneAndUpdate(
+        { _id: req.params.id, pharmacyId: req.user.pharmacyId, status: 'pending' },
+        { $set: { status: 'cancelled', resolvedBy: req.user.id, resolvedAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      if (!proposal) return res.status(404).json({ error: 'NOT_FOUND', message: 'Pending proposal not found' });
+      return res.json({ ok: true, id: String(proposal._id), status: 'cancelled' });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Photo scan (S1) — draft fields only; NEVER saves to database.
+  app.post('/api/scan', requireAuth, requireRole('owner', 'employee'), (req, res, next) => {
+    upload.single('image')(req, res, async err => {
+      if (err) {
+        if (err.message === 'INVALID_FILE_TYPE') {
+          return res.status(400).json({ error: 'INVALID_FILE_TYPE', message: 'Only JPEG, PNG, or WebP images are allowed' });
+        }
+        return next(err);
+      }
+      try {
+        if (!req.file) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Image file is required' });
+        }
+        const scanRes = await scanMedicineImage({
+          buffer: req.file.buffer,
+          mimeType: req.file.mimetype,
+        });
+        if (!scanRes.ok) {
+          if (scanRes.reason === 'not_configured') {
+            return res.status(503).json({ error: 'NOT_CONFIGURED', message: scanRes.error });
+          }
+          if (scanRes.reason === 'rate_limited') {
+            return res.status(429).json({ error: 'RATE_LIMITED', message: scanRes.error });
+          }
+          return res.status(502).json({ error: 'SCAN_FAILED', message: scanRes.error });
+        }
+        return res.json({
+          requiresConfirmation: true,
+          draft: scanRes.draft,
+        });
+      } catch (innerErr) {
+        return next(innerErr);
+      }
+    });
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'NOT_FOUND', message: 'Endpoint not found' });
+  });
+
+  app.use(errorHandler);
+  return app;
+}
+
+module.exports = { createApp };
