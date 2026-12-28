@@ -6,7 +6,9 @@ const mongoose = require('mongoose');
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'test-secret-for-automated-suite-1234567890';
 process.env.CLIENT_ORIGIN = 'http://localhost:5173';
+process.env.LLM_PROVIDER = 'gemini';
 process.env.GEMINI_API_KEY = '';
+process.env.ANTHROPIC_API_KEY = '';
 process.env.SMTP_HOST = '';
 process.env.SMTP_FROM = '';
 process.env.LOGIN_RATE_LIMIT_MAX = '10';
@@ -20,7 +22,7 @@ if (!/test/i.test(TEST_URI)) {
 const { createApp } = require('../src/app');
 const { hashPassword } = require('../src/auth');
 const { setEmailTransport } = require('../src/email');
-const { setGeminiFetch, generateSomaliSummary, sanitizeDataText } = require('../src/gemini');
+const { setGeminiFetch, setLlmFetch, toAnthropicTools, generateSomaliSummary, explainDailyPriorities, sanitizeDataText } = require('../src/gemini');
 const { runExpiryJob, checkJobWarning } = require('../src/jobs');
 const { parseExpiry, daysLeft } = require('../expiry');
 const {
@@ -1560,5 +1562,302 @@ describe('Items 4-6: Daily Priorities, Supplier Return Draft, Invoice Photo Impo
     assert.equal(conf.data.inserted, 2);
     assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount + 2);
     setGeminiFetch(null);
+  });
+});
+
+describe('Claude (Anthropic API) Provider with Mocks', () => {
+  const prevProvider = { val: '' };
+  const prevKey = { val: '' };
+  const prevModel = { val: '' };
+
+  function useClaudeEnv() {
+    prevProvider.val = process.env.LLM_PROVIDER;
+    prevKey.val = process.env.ANTHROPIC_API_KEY;
+    prevModel.val = process.env.ANTHROPIC_MODEL;
+    process.env.LLM_PROVIDER = 'claude';
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-mock-secret-key-do-not-leak';
+    process.env.ANTHROPIC_MODEL = 'claude-haiku-4-5';
+  }
+
+  function restoreEnv() {
+    process.env.LLM_PROVIDER = prevProvider.val;
+    process.env.ANTHROPIC_API_KEY = prevKey.val;
+    process.env.ANTHROPIC_MODEL = prevModel.val;
+    setLlmFetch(null);
+  }
+
+  it('converts Gemini tool schemas to Anthropic lowercase JSON Schema', () => {
+    const tools = toAnthropicTools([{
+      functionDeclarations: [{
+        name: 'demo',
+        description: 'Demo tool',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            items: { type: 'ARRAY', items: { type: 'STRING' } },
+            count: { type: 'INTEGER' },
+          },
+          required: ['items'],
+        },
+      }],
+    }]);
+    assert.equal(tools.length, 1);
+    assert.equal(tools[0].input_schema.type, 'object');
+    assert.equal(tools[0].input_schema.properties.items.type, 'array');
+    assert.equal(tools[0].input_schema.properties.items.items.type, 'string');
+    assert.equal(tools[0].input_schema.properties.count.type, 'integer');
+    assert.deepEqual(tools[0].input_schema.required, ['items']);
+  });
+
+  it('runs parallel tool_use/tool_result chat round trip with headers, token usage, and scoping', async () => {
+    useClaudeEnv();
+    try {
+      let callNum = 0;
+      setLlmFetch(async (url, init) => {
+        callNum += 1;
+        assert.equal(url, 'https://api.anthropic.com/v1/messages');
+        assert.equal(init.headers['x-api-key'], 'sk-ant-mock-secret-key-do-not-leak');
+        assert.equal(init.headers['anthropic-version'], '2023-06-01');
+        const body = JSON.parse(init.body);
+        assert.equal(body.model, 'claude-haiku-4-5');
+
+        if (callNum === 1) {
+          assert.equal(body.messages[0].role, 'user');
+          return {
+            status: 200,
+            ok: true,
+            json: async () => ({
+              content: [
+                { type: 'text', text: 'Waan hubinayaa...' },
+                { type: 'tool_use', id: 'toolu_1', name: 'get_expiry_report', input: { pharmacyId: pharmB.id } },
+                { type: 'tool_use', id: 'toolu_2', name: 'list_alerts', input: { unreadOnly: true } },
+              ],
+              stop_reason: 'tool_use',
+              usage: { input_tokens: 120, output_tokens: 45 },
+            }),
+          };
+        }
+
+        // Verify exact assistant content preserved + both tool_results bundled in single next user message.
+        const assistantTurn = body.messages[body.messages.length - 2];
+        const toolResultTurn = body.messages[body.messages.length - 1];
+        assert.equal(assistantTurn.role, 'assistant');
+        assert.equal(assistantTurn.content.length, 3);
+        assert.equal(toolResultTurn.role, 'user');
+        assert.equal(toolResultTurn.content.length, 2);
+        assert.equal(toolResultTurn.content[0].type, 'tool_result');
+        assert.equal(toolResultTurn.content[0].tool_use_id, 'toolu_1');
+        assert.equal(toolResultTurn.content[1].tool_use_id, 'toolu_2');
+        const parsedReport = JSON.parse(toolResultTurn.content[0].content);
+        assert.equal(parsedReport.items.some(i => i.batchNo === 'B-001'), false);
+
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            content: [{ type: 'text', text: 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 210, output_tokens: 30 },
+          }),
+        };
+      });
+
+      const res = await api('/api/agent/chat', {
+        method: 'POST',
+        token: ownerAToken,
+        body: {
+          message: 'warbixin kooban isii',
+          messages: [{ role: 'model', text: 'stale greeting' }, { role: 'user', text: 'asc' }, { role: 'model', text: 'waa salaaman tahay' }],
+        },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.data.ok, true);
+      assert.equal(res.data.provider, 'claude');
+      assert.deepEqual(res.data.toolCalls, ['get_expiry_report', 'list_alerts']);
+      assert.deepEqual(res.data.usage, { inputTokens: 330, outputTokens: 75 });
+      assert.equal(res.data.reply.split('\n').length, 5);
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('creates register_batch draft card via Claude without saving and handles 429/529 cleanly', async () => {
+    useClaudeEnv();
+    try {
+      const beforeCount = await Batch.countDocuments({ pharmacyId: pharmA.id });
+      let callNum = 0;
+      setLlmFetch(async () => {
+        callNum += 1;
+        if (callNum === 1) {
+          return {
+            status: 200,
+            ok: true,
+            json: async () => ({
+              content: [{
+                type: 'tool_use',
+                id: 'toolu_reg',
+                name: 'propose_register_batches',
+                input: { batches: [{ medicineName: 'Cefixime', category: 'Kabsul (Capsule)', batchNo: 'CEF-1', quantity: 10, expiryDate: '2027-06' }] },
+              }],
+              stop_reason: 'tool_use',
+              usage: { input_tokens: 90, output_tokens: 35 },
+            }),
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            content: [{ type: 'text', text: 'Waxaan diyaariyay qabyo. Guji Xaqiiji.' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 130, output_tokens: 15 },
+          }),
+        };
+      });
+
+      const chatRes = await api('/api/agent/chat', {
+        method: 'POST',
+        token: ownerAToken,
+        body: { message: 'ku dar Cefixime' },
+      });
+      assert.equal(chatRes.data.ok, true);
+      assert.equal(chatRes.data.drafts.length, 1);
+      assert.equal(chatRes.data.drafts[0].payload.resolvedExpiryDate, '2027-06-30');
+      assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
+
+      // 429 rate limit
+      setLlmFetch(async () => ({ status: 429, ok: false, text: async () => 'rate limit sk-ant-mock-secret-key-do-not-leak' }));
+      const r429 = await api('/api/agent/chat', { method: 'POST', token: ownerAToken, body: { message: 'asc' } });
+      assert.equal(r429.data.ok, false);
+      assert.equal(r429.data.reason, 'rate_limited');
+      assert.equal(r429.data.reply.includes('429'), true);
+      assert.equal(JSON.stringify(r429.data).includes('sk-ant-mock-secret-key-do-not-leak'), false);
+
+      // 529 overloaded retry then fail
+      let tries = 0;
+      setLlmFetch(async () => {
+        tries += 1;
+        return { status: 529, ok: false, text: async () => 'overloaded' };
+      });
+      const r529 = await api('/api/agent/chat', { method: 'POST', token: ownerAToken, body: { message: 'asc' } });
+      assert.equal(r529.data.reason, 'overloaded');
+      assert.equal(r529.data.status, 529);
+      assert.equal(tries, 3);
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('generates daily summary, explains priorities, and scans package & invoice photos with Claude', async () => {
+    useClaudeEnv();
+    try {
+      // Daily summary
+      setLlmFetch(async () => ({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          content: [{ type: 'text', text: 'Soo koobis Claude ah.' }],
+          usage: { input_tokens: 50, output_tokens: 12 },
+        }),
+      }));
+      const sumRes = await generateSomaliSummary({
+        dateKey: '2026-12-28',
+        counts: { expired: 1, urgent: 1, soon: 0, normal: 2 },
+        availableStock: 20,
+        expiredStock: 5,
+        valueAtRisk: 10,
+        missingPrice: 0,
+        topItems: [],
+      });
+      assert.equal(sumRes.source, 'claude');
+      assert.equal(sumRes.summaryText, 'Soo koobis Claude ah.');
+      assert.deepEqual(sumRes.usage, { inputTokens: 50, outputTokens: 12 });
+
+      // Daily summary fallback on 429
+      setLlmFetch(async () => ({ status: 429, ok: false, text: async () => 'limit' }));
+      const sumRl = await generateSomaliSummary({
+        dateKey: '2026-12-28',
+        counts: { expired: 1, urgent: 0, soon: 0, normal: 0 },
+        availableStock: 0,
+        expiredStock: 5,
+        valueAtRisk: 0,
+        missingPrice: 1,
+        topItems: [],
+      });
+      assert.equal(sumRl.source, 'rate_limited');
+
+      // Priority explanation
+      setLlmFetch(async () => ({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          content: [{ type: 'text', text: 'Ka saar kuwa dhacay.' }],
+          usage: { input_tokens: 40, output_tokens: 8 },
+        }),
+      }));
+      const prio = await explainDailyPriorities({ items: [], counts: { remove: 0, contact_supplier: 0, sell_first: 0 }, totalValue: 0 }, 'fallback');
+      assert.equal(prio.source, 'claude');
+
+      // Package photo scan using base64 image + forced tool_choice
+      setLlmFetch(async (_url, init) => {
+        const body = JSON.parse(init.body);
+        assert.deepEqual(body.tool_choice, { type: 'tool', name: 'extract_medicine' });
+        assert.equal(body.messages[0].content[0].type, 'image');
+        assert.equal(body.messages[0].content[0].source.media_type, 'image/png');
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            content: [{
+              type: 'tool_use',
+              id: 'toolu_scan',
+              name: 'extract_medicine',
+              input: { medicineName: 'Azithro', strength: '500mg', category: '', batchNo: 'az-7', expiryDate: '2027-09', supplier: '' },
+            }],
+            usage: { input_tokens: 300, output_tokens: 40 },
+          }),
+        };
+      });
+      const pkgForm = new FormData();
+      pkgForm.append('image', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), 'pkg.png');
+      const scanRes = await api('/api/scan', { method: 'POST', token: ownerAToken, body: pkgForm });
+      assert.equal(scanRes.status, 200);
+      assert.equal(scanRes.data.draft.medicineName, 'Azithro');
+      assert.equal(scanRes.data.draft.batchNo, 'AZ-7');
+      assert.equal(scanRes.data.draft.quantity, '');
+
+      // Invoice photo scan using forced tool_choice
+      setLlmFetch(async (_url, init) => {
+        const body = JSON.parse(init.body);
+        assert.deepEqual(body.tool_choice, { type: 'tool', name: 'extract_invoice' });
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            content: [{
+              type: 'tool_use',
+              id: 'toolu_inv',
+              name: 'extract_invoice',
+              input: {
+                supplier: 'SomMed',
+                items: [
+                  { medicineName: 'Panadol', strength: '500mg', category: 'Kiniini (Tablet)', batchNo: '', quantity: '10', expiryDate: '', purchasePrice: '1.2' },
+                ],
+              },
+            }],
+            usage: { input_tokens: 400, output_tokens: 55 },
+          }),
+        };
+      });
+      const invForm = new FormData();
+      invForm.append('image', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), 'inv.png');
+      const invRes = await api('/api/imports/invoice/preview', { method: 'POST', token: ownerAToken, body: invForm });
+      assert.equal(invRes.status, 201);
+      assert.equal(invRes.data.supplier, 'SomMed');
+      assert.equal(invRes.data.rows[0].batchNo, '');
+      assert.equal(invRes.data.rows[0].expiryDate, '');
+    } finally {
+      restoreEnv();
+    }
   });
 });

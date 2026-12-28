@@ -63,11 +63,13 @@ export default function DashboardPage({ onNavigate, refreshKey }) {
   const summarySourceLabel = summary
     ? (summary.source === 'gemini'
       ? SO.dashboard.summarySourceGemini
-      : summary.source === 'rate_limited'
-        ? SO.dashboard.summaryRateLimited
-        : summary.source === 'not_configured'
-          ? SO.dashboard.summaryNotConfigured
-          : SO.dashboard.summarySourceTemplate)
+      : summary.source === 'claude'
+        ? SO.dashboard.summarySourceClaude
+        : summary.source === 'rate_limited'
+          ? SO.dashboard.summaryRateLimited
+          : summary.source === 'not_configured'
+            ? SO.dashboard.summaryNotConfigured
+            : SO.dashboard.summarySourceTemplate)
     : '';
 
   return (

@@ -25,9 +25,18 @@ function getConfig() {
     from: process.env.SMTP_FROM || process.env.SMTP_USER || '',
   };
 
+  const llmProvider = String(process.env.LLM_PROVIDER || 'gemini').trim().toLowerCase() === 'claude'
+    ? 'claude'
+    : 'gemini';
+
   const gemini = {
     apiKey: process.env.GEMINI_API_KEY || '',
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+  };
+
+  const anthropic = {
+    apiKey: process.env.ANTHROPIC_API_KEY || '',
+    model: process.env.ANTHROPIC_MODEL || 'claude-haiku-4-5',
   };
 
   const dailyJobHour = Number.isInteger(Number(process.env.DAILY_JOB_HOUR))
@@ -46,7 +55,9 @@ function getConfig() {
     jwtExpiresIn,
     clientOrigins,
     smtp,
+    llmProvider,
     gemini,
+    anthropic,
     dailyJobHour,
     loginRateLimitMax,
     loginRateLimitWindowMs,
@@ -61,4 +72,18 @@ function isGeminiConfigured(cfg = getConfig()) {
   return Boolean(cfg.gemini.apiKey && cfg.gemini.model);
 }
 
-module.exports = { getConfig, isEmailConfigured, isGeminiConfigured };
+function isAnthropicConfigured(cfg = getConfig()) {
+  return Boolean(cfg.anthropic.apiKey && cfg.anthropic.model);
+}
+
+function isLlmConfigured(cfg = getConfig()) {
+  return cfg.llmProvider === 'claude' ? isAnthropicConfigured(cfg) : isGeminiConfigured(cfg);
+}
+
+module.exports = {
+  getConfig,
+  isEmailConfigured,
+  isGeminiConfigured,
+  isAnthropicConfigured,
+  isLlmConfigured,
+};

@@ -96,6 +96,7 @@ export const SO = {
     viewBatches: 'Eeg Batch-yada',
     summaryTitle: 'Soo koobista Maalinlaha ah',
     summarySourceGemini: 'Laga diyaariyay Gemini',
+    summarySourceClaude: 'Laga diyaariyay Claude',
     summarySourceTemplate: 'Soo koobis toos ah (AI la\'aan)',
     summaryNotConfigured: 'AI-ga (Gemini) lama habayn. Digniinaha caadiga ah way shaqaynayaan.',
     summaryRateLimited: 'Xadka API-ga AI ayaa la gaadhay. Digniinaha caadiga ah way shaqaynayaan.',

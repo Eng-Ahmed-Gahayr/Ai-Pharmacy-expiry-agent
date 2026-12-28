@@ -1,9 +1,9 @@
 // Evaluates 20 realistic Somali / mixed Somali-English / typo Kaaliye chat messages
-// against the REAL Gemini API using the isolated MONGODB_TEST_URI database only.
-// Never touches real pharmacy data and never prints GEMINI_API_KEY.
+// against the configured LLM provider (LLM_PROVIDER=gemini or claude) using MONGODB_TEST_URI only.
+// Never touches real pharmacy data and never prints API keys.
 
 const mongoose = require('mongoose');
-const { getConfig, isGeminiConfigured } = require('../config');
+const { getConfig, isLlmConfigured } = require('../config');
 const { createApp } = require('../app');
 const { hashPassword, signToken } = require('../auth');
 const { parseExpiry } = require('../../expiry');
@@ -37,10 +37,13 @@ const CASES = [
 
 async function main() {
   const cfg = getConfig();
-  if (!isGeminiConfigured(cfg)) {
-    console.error('GEMINI_API_KEY is not configured in .env');
+  if (!isLlmConfigured(cfg)) {
+    const needed = cfg.llmProvider === 'claude' ? 'ANTHROPIC_API_KEY' : 'GEMINI_API_KEY';
+    console.error(`${needed} is not configured in .env for LLM_PROVIDER=${cfg.llmProvider}`);
     process.exit(1);
   }
+  const activeModel = cfg.llmProvider === 'claude' ? cfg.anthropic.model : cfg.gemini.model;
+  console.log(`Evaluating 20 Somali messages with provider=${cfg.llmProvider} model=${activeModel}`);
   const testUri = process.env.MONGODB_TEST_URI || 'mongodb://127.0.0.1:27017/pharmacy_test';
   if (!/test/i.test(testUri)) {
     throw new Error(`Refusing non-test DB: ${testUri}`);
@@ -79,6 +82,10 @@ async function main() {
   const beforeBatches = await Batch.countDocuments({ pharmacyId: pharm._id });
 
   const results = [];
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  const paceMs = cfg.llmProvider === 'claude' ? 1500 : 10500;
+
   for (const c of CASES) {
     let data = null;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -95,17 +102,22 @@ async function main() {
       }
       break;
     }
+    const inTok = Number(data.usage?.inputTokens || 0);
+    const outTok = Number(data.usage?.outputTokens || 0);
+    totalInputTokens += inTok;
+    totalOutputTokens += outTok;
     const lineCount = String(data.reply || '').split('\n').filter(l => l.trim().length > 0).length;
     const passed = Boolean(c.expect(data)) && lineCount <= 5;
-    results.push({ id: c.id, label: c.label, passed, lineCount, reason: data.reason || '', toolCalls: data.toolCalls || [], drafts: (data.drafts || []).length, reply: String(data.reply || '').replace(/\n/g, ' | ') });
-    console.log(`${passed ? 'PASS' : 'FAIL'} #${String(c.id).padStart(2, '0')} [${c.label}] lines=${lineCount} tools=[${(data.toolCalls || []).join(',')}] drafts=${(data.drafts || []).length} ${data.reason ? 'reason=' + data.reason : ''}`);
+    results.push({ id: c.id, label: c.label, passed, lineCount, reason: data.reason || '', toolCalls: data.toolCalls || [], drafts: (data.drafts || []).length, inTok, outTok, reply: String(data.reply || '').replace(/\n/g, ' | ') });
+    console.log(`${passed ? 'PASS' : 'FAIL'} #${String(c.id).padStart(2, '0')} [${c.label}] lines=${lineCount} tools=[${(data.toolCalls || []).join(',')}] drafts=${(data.drafts || []).length} tokens=${inTok}+${outTok} ${data.reason ? 'reason=' + data.reason : ''}`);
     if (!passed) console.log(`     REPLY: ${String(data.reply || '').replace(/\n/g, ' | ')}`);
-    await delay(10500); // Stay safely under Gemini free-tier 15 RPM (2 calls per tool turn)
+    await delay(paceMs);
   }
 
   const afterBatches = await Batch.countDocuments({ pharmacyId: pharm._id });
   const passedCount = results.filter(r => r.passed).length;
   console.log(`\nSUMMARY: ${passedCount}/${results.length} passed. DB batch count before=${beforeBatches}, after=${afterBatches} (must be equal: ${beforeBatches === afterBatches})`);
+  console.log(`TOKENS: input=${totalInputTokens} output=${totalOutputTokens} total=${totalInputTokens + totalOutputTokens}`);
 
   server.close();
   await mongoose.connection.dropDatabase();

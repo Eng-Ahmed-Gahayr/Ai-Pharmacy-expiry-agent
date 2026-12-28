@@ -101,7 +101,7 @@ const dailySummary = new Schema({
   summaryText: { type: String, required: true },
   source: {
     type: String,
-    enum: ['gemini', 'template', 'not_configured', 'rate_limited'],
+    enum: ['gemini', 'claude', 'template', 'not_configured', 'rate_limited'],
     required: true,
   },
   error: { type: String, default: '' },

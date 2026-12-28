@@ -19,7 +19,7 @@ const {
   ImportJob,
 } = require('../models');
 const { parseExpiry, mogadishuDateKey, formatUtcDate, rankDailyPriorities } = require('../expiry');
-const { getConfig, isEmailConfigured, isGeminiConfigured } = require('./config');
+const { getConfig, isEmailConfigured, isLlmConfigured } = require('./config');
 const {
   hashPassword,
   verifyPassword,
@@ -105,7 +105,9 @@ function createApp() {
         ok: dbOk,
         db: dbOk ? 'connected' : 'disconnected',
         emailConfigured: isEmailConfigured(cfg),
-        geminiConfigured: isGeminiConfigured(cfg),
+        geminiConfigured: isLlmConfigured(cfg),
+        llmConfigured: isLlmConfigured(cfg),
+        llmProvider: cfg.llmProvider,
         jobWarning,
       });
     } catch (err) {
@@ -175,7 +177,9 @@ function createApp() {
       } : null,
       integrations: {
         emailConfigured: isEmailConfigured(getConfig()),
-        geminiConfigured: isGeminiConfigured(getConfig()),
+        geminiConfigured: isLlmConfigured(getConfig()),
+        llmConfigured: isLlmConfigured(getConfig()),
+        llmProvider: getConfig().llmProvider,
       },
     });
   });
@@ -825,7 +829,9 @@ function createApp() {
       alertEmail: req.pharmacy?.alertEmail || '',
       subscriptionStatus: req.pharmacy?.subscriptionStatus || 'active',
       emailConfigured: isEmailConfigured(getConfig()),
-      geminiConfigured: isGeminiConfigured(getConfig()),
+      geminiConfigured: isLlmConfigured(getConfig()),
+      llmConfigured: isLlmConfigured(getConfig()),
+      llmProvider: getConfig().llmProvider,
     });
   });
 
@@ -882,7 +888,9 @@ function createApp() {
         } : null,
         integrations: {
           emailConfigured: isEmailConfigured(getConfig()),
-          geminiConfigured: isGeminiConfigured(getConfig()),
+          geminiConfigured: isLlmConfigured(getConfig()),
+          llmConfigured: isLlmConfigured(getConfig()),
+          llmProvider: getConfig().llmProvider,
         },
       });
     } catch (err) {
@@ -1027,7 +1035,9 @@ function createApp() {
         .sort({ dateKey: -1 })
         .lean();
       return res.json({
-        geminiConfigured: isGeminiConfigured(getConfig()),
+        geminiConfigured: isLlmConfigured(getConfig()),
+        llmConfigured: isLlmConfigured(getConfig()),
+        llmProvider: getConfig().llmProvider,
         summary: summary ? {
           dateKey: summary.dateKey,
           summaryText: summary.summaryText,
@@ -1417,9 +1427,9 @@ function createApp() {
         const result = await runAgentChatTurn({ messages: history, message, image, executeTool });
         if (!result.ok) {
           const fallbackReplies = {
-            not_configured: 'Kaaliyaha AI (Gemini) lama habayn. Foomamka caadiga ah ee app-ka way shaqaynayaan.',
+            not_configured: 'Kaaliyaha AI lama habayn. Foomamka caadiga ah ee app-ka way shaqaynayaan.',
             rate_limited: 'Xadka codsiyada AI-ga (429) ayaa la gaadhay. Fadlan waxyar sug oo mar kale isku day — foomamka caadiga ah way shaqaynayaan.',
-            overloaded: 'Adeegga AI-ga (Gemini) hadda wuu mashquulsan yahay (503). Fadlan daqiiqad kadib isku day — foomamka caadiga ah way shaqaynayaan.',
+            overloaded: `Adeegga AI-ga hadda wuu mashquulsan yahay (${result.status || 503}). Fadlan daqiiqad kadib isku day — foomamka caadiga ah way shaqaynayaan.`,
             timeout: 'Adeegga AI-ga wuu daahay oo waqtigii ayaa ka dhammaaday. Fadlan mar kale isku day — foomamka caadiga ah way shaqaynayaan.',
           };
           const statusSuffix = result.status ? ` (HTTP ${result.status})` : '';
@@ -1427,6 +1437,8 @@ function createApp() {
             ok: false,
             reason: result.reason,
             status: result.status || null,
+            provider: result.provider || getConfig().llmProvider,
+            usage: result.usage || { inputTokens: 0, outputTokens: 0 },
             reply: fallbackReplies[result.reason] || `Kaaliyaha AI wuu fashilmay${statusSuffix}. Foomamka caadiga ah ee app-ka way shaqaynayaan.`,
             drafts: result.drafts || [],
             toolCalls: result.toolCalls || [],
@@ -1435,6 +1447,8 @@ function createApp() {
 
         return res.json({
           ok: true,
+          provider: result.provider || getConfig().llmProvider,
+          usage: result.usage || { inputTokens: 0, outputTokens: 0 },
           reply: result.reply,
           drafts: result.drafts || [],
           toolCalls: result.toolCalls || [],

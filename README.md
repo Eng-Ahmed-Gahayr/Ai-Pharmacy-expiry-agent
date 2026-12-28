@@ -48,7 +48,10 @@ ADMIN_PASSWORD=<eray-sir-ah-oo-xooggan-ugu-yaraan-8-xaraf>
 
 Meelaha ikhtiyaariga ah (barnaamijku way la'aan wuu shaqaynayaa):
 - **Iimaylka (SMTP):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`. Haddii la baneeyo, app-ku wuxuu muujinayaa **"Lama habayn"** digniinaha dashboard-kuna way shaqaynayaan.
-- **Gemini AI:** `GEMINI_API_KEY` iyo `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`). Haddii la baneeyo, soo koobista maalinlaha ah, sawir-akhriska, iyo Kaaliye chat waxay muujinayaan **"Lama habayn"** mana jabiyaan digniinaha ama foomamka caadiga ah. Haddii xadka codsiyada (`429`) ama mashquul (`503`) uu dhaco, Kaaliye wuxuu soo bandhigayaa fariimo Soomaali ah oo kala duwan.
+- **AI Provider (`LLM_PROVIDER`):** Dooro **`gemini`** (default) ama **`claude`** (Anthropic API).
+  - Haddii `LLM_PROVIDER=gemini`: buuxi `GEMINI_API_KEY` iyo `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`).
+  - Haddii `LLM_PROVIDER=claude`: buuxi `ANTHROPIC_API_KEY` iyo `ANTHROPIC_MODEL` (tusaale: `claude-haiku-4-5`).
+  - Haddii furaha la baneeyo, soo koobista maalinlaha ah, sawir-akhriska, iyo Kaaliye chat waxay muujinayaan **"Lama habayn"** mana jabiyaan digniinaha ama foomamka caadiga ah. Haddii xadka codsiyada (`429`) ama mashquul (`503`/`529`) uu dhaco, Kaaliye wuxuu soo bandhigayaa fariimo Soomaali ah oo kala duwan. Furayaasha API waligaa laguma daabaco logs-ka.
 
 **Waligaa `.env` ha gelin Git.** Way ku jirtaa `.gitignore`.
 
