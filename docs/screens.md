@@ -7,7 +7,7 @@ Touch targets are at least `44px–48px` tall with high-contrast text.
 ## Color Tokens (`PLAN.md`)
 | Token | Background | Text | Icon + Word Example |
 |---|---|---|---|
-| Primary | `#0F766E` | `#FFFFFF` | Header, primary buttons, active nav |
+| Primary | `#1D4ED8` | `#FFFFFF` | Header, primary buttons, active nav |
 | Page / Card | `#F8FAFC` / `#FFFFFF` | `#0F172A` | Layout canvas and cards |
 | Expired | `#B91C1C` | `#FFFFFF` | `XCircle` + expired label |
 | Urgent (`0–30` days) | `#C2410C` | `#FFFFFF` | `AlertTriangle` + urgent label |

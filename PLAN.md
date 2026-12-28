@@ -22,7 +22,7 @@ Daily job (07:00 Africa/Mogadishu, also on server start) -> expiry.js -> alerts 
 ### Colors
 | Use | Color | Text on it |
 |---|---|---|
-| Primary (buttons, header) | #0F766E | white |
+| Primary (buttons, header) | #1D4ED8 | white |
 | Page background / cards | #F8FAFC / #FFFFFF | #0F172A |
 | Expired | #B91C1C | white |
 | Urgent (0-30 days) | #C2410C | white |
