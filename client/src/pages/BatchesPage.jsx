@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Search, History, X } from 'lucide-react';
+import { Search, History, X, MessageCircle } from 'lucide-react';
 import { apiRequest } from '../api';
 import { SO } from '../so';
 import StatusBadge from '../components/StatusBadge';
@@ -21,6 +21,9 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
   const [confirmed, setConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [flash, setFlash] = useState('');
+
+  // Item 5: Supplier return message modal
+  const [returnModal, setReturnModal] = useState(null); // { message, supplier, phone }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -81,6 +84,29 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function openReturnDraft(batch) {
+    setError('');
+    try {
+      const res = await apiRequest('/suppliers/return-draft', {
+        method: 'POST',
+        body: { batchIds: [batch.id], supplier: batch.supplier || '' },
+      });
+      setReturnModal({
+        supplier: res.supplier || '',
+        message: res.message || '',
+        phone: '',
+      });
+    } catch (err) {
+      setError(err.message || SO.genericError);
+    }
+  }
+
+  function buildSupplierWaUrl(phone, text) {
+    const digits = String(phone || '').replace(/[^\d]/g, '');
+    const encoded = encodeURIComponent(String(text || '').slice(0, 1800));
+    return digits ? `https://wa.me/${digits}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
   }
 
   const levels = [
@@ -218,6 +244,16 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
                   >
                     {SO.batches.actionRemove}
                   </button>
+                  {b.bucket !== 'normal' && (
+                    <button
+                      type="button"
+                      onClick={() => openReturnDraft(b)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-normal text-white font-semibold px-3 py-2 text-sm"
+                    >
+                      <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                      <span>{SO.batches.supplierReturnBtn}</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -248,6 +284,55 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
           </ul>
         )}
       </div>
+
+      {/* Item 5: Editable supplier return WhatsApp draft modal */}
+      {returnModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-4">
+          <div className="bg-card rounded-2xl w-full max-w-md p-5 space-y-3 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-bold text-lg">{SO.batches.supplierReturnTitle}</h3>
+              <button type="button" onClick={() => setReturnModal(null)} aria-label={SO.close} className="min-h-0 p-1">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-muted">{SO.batches.supplierReturnNote}</p>
+            <div>
+              <label className="block text-xs font-semibold mb-1">{SO.batches.supplierReturnPhone}</label>
+              <input
+                type="tel"
+                value={returnModal.phone}
+                onChange={e => setReturnModal(prev => ({ ...prev, phone: e.target.value }))}
+                placeholder="25263xxxxxxx"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <textarea
+              rows={6}
+              value={returnModal.message}
+              onChange={e => setReturnModal(prev => ({ ...prev, message: e.target.value }))}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setReturnModal(null)}
+                className="flex-1 rounded-xl border border-slate-300 py-2.5 font-semibold"
+              >
+                {SO.cancel}
+              </button>
+              <a
+                href={buildSupplierWaUrl(returnModal.phone, returnModal.message)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-normal text-white py-2.5 font-bold"
+              >
+                <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                <span>{SO.batches.supplierReturnSend}</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Confirmation modal: human confirms every stock action */}
       {modal && (

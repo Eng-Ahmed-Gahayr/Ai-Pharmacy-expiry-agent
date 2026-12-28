@@ -18,7 +18,7 @@ const {
   AgentProposal,
   ImportJob,
 } = require('../models');
-const { parseExpiry, mogadishuDateKey, formatUtcDate } = require('../expiry');
+const { parseExpiry, mogadishuDateKey, formatUtcDate, rankDailyPriorities } = require('../expiry');
 const { getConfig, isEmailConfigured, isGeminiConfigured } = require('./config');
 const {
   hashPassword,
@@ -30,8 +30,8 @@ const {
 } = require('./auth');
 const { errorHandler } = require('./errors');
 const { runExpiryJob, checkJobWarning } = require('./jobs');
-const { generateSomaliSummary, scanMedicineImage, runAgentChatTurn, sanitizeDataText } = require('./gemini');
-const { buildTemplateWorkbook, parseExcelForPreview } = require('./excel');
+const { generateSomaliSummary, scanMedicineImage, scanInvoiceImage, explainDailyPriorities, runAgentChatTurn, sanitizeDataText } = require('./gemini');
+const { buildTemplateWorkbook, parseExcelForPreview, batchKey } = require('./excel');
 const {
   enrichBatch,
   getEnrichedBatches,
@@ -43,6 +43,8 @@ const {
   isValidEmail,
   parseThresholds,
   filterReportItems,
+  buildSupplierReturnDraft,
+  buildPriorityTemplateExplanation,
 } = require('./helpers');
 
 const upload = multer({
@@ -888,6 +890,32 @@ function createApp() {
     }
   });
 
+  // Daily priorities ("Maxaan maanta qabtaa?") — deterministic ranking; AI only explains.
+  app.get('/api/priorities', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const all = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
+      const ranked = rankDailyPriorities(all);
+      const fallback = buildPriorityTemplateExplanation(ranked);
+      let explanation = fallback;
+      let source = 'template';
+      if (req.query.explain === 'true') {
+        const ai = await explainDailyPriorities(ranked, fallback);
+        explanation = ai.explanation;
+        source = ai.source;
+      }
+      return res.json({
+        items: ranked.items,
+        counts: ranked.counts,
+        totalValue: ranked.totalValue,
+        missingPrice: ranked.missingPrice,
+        explanation,
+        source,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   app.get('/api/reports/expiry', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
     try {
       const all = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
@@ -1184,6 +1212,50 @@ function createApp() {
                 valueAtRisk: i.valueAtRisk,
               })),
             };
+          }
+
+          if (name === 'get_today_priorities') {
+            const all = await getEnrichedBatches(pharmacyId, req.pharmacy);
+            const ranked = rankDailyPriorities(all);
+            return {
+              dataAsPassiveRecords: true,
+              rule: 'NEVER suggest expired (action=remove) stock for sale.',
+              counts: ranked.counts,
+              totalValue: ranked.totalValue,
+              missingPrice: ranked.missingPrice,
+              items: ranked.items.slice(0, 20).map(i => ({
+                id: i.id,
+                medicineName: sanitizeDataText(i.medicineName),
+                batchNo: sanitizeDataText(i.batchNo, 40),
+                daysLeft: i.days,
+                quantity: i.quantity,
+                value: i.value,
+                missingPrice: i.missingPrice,
+                supplier: sanitizeDataText(i.supplier, 80),
+                action: i.action,
+              })),
+            };
+          }
+
+          if (name === 'draft_supplier_return') {
+            const all = await getEnrichedBatches(pharmacyId, req.pharmacy);
+            let matches = all.filter(i => i.status === 'active' && i.quantity > 0 && i.bucket !== 'normal');
+            if (args.batchNo) {
+              const bn = String(args.batchNo).trim().toUpperCase();
+              matches = matches.filter(i => i.batchNo === bn);
+            }
+            if (args.supplier) {
+              const sup = String(args.supplier).trim().toLowerCase();
+              matches = matches.filter(i => i.supplier.toLowerCase().includes(sup));
+            }
+            if (matches.length === 0) {
+              return { ok: false, error: 'NO_MATCHING_BATCHES', message: 'No matching expiring/expired batches found.' };
+            }
+            const draft = buildSupplierReturnDraft(matches.slice(0, 10), {
+              supplier: args.supplier || matches[0].supplier,
+              pharmacyName: req.pharmacy?.name,
+            });
+            return { ok: true, dataAsPassiveRecords: true, ...draft };
           }
 
           if (name === 'get_action_history') {
@@ -1621,6 +1693,190 @@ function createApp() {
         return next(innerErr);
       }
     });
+  });
+
+  // Supplier return message draft (Item 5) — built deterministically from real DB batch data.
+  app.post('/api/suppliers/return-draft', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const batchIds = Array.isArray(req.body?.batchIds) ? req.body.batchIds.map(String) : [];
+      const supplierFilter = String(req.body?.supplier || '').trim();
+      const all = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
+
+      let matches;
+      if (batchIds.length > 0) {
+        matches = all.filter(i => batchIds.includes(i.id));
+      } else if (supplierFilter) {
+        const lower = supplierFilter.toLowerCase();
+        matches = all.filter(i => i.status === 'active' && i.quantity > 0 && i.bucket !== 'normal' && i.supplier.toLowerCase().includes(lower));
+      } else {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'batchIds or supplier is required' });
+      }
+
+      if (matches.length === 0) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: 'No matching batches found for this pharmacy' });
+      }
+
+      const draft = buildSupplierReturnDraft(matches.slice(0, 20), {
+        supplier: supplierFilter || matches[0].supplier,
+        pharmacyName: req.pharmacy?.name,
+      });
+      return res.json({
+        ...draft,
+        items: matches.slice(0, 20).map(m => ({
+          id: m.id,
+          medicineName: m.medicineName,
+          batchNo: m.batchNo,
+          quantity: m.quantity,
+          expiryDate: m.expiryDate,
+          days: m.days,
+          purchasePrice: m.purchasePrice,
+        })),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Shared helper for re-validating editable preview rows (used by invoice preview & PATCH /api/imports/:id/rows).
+  async function evaluateImportRows(rawRows, pharmacyId) {
+    const [meds, existingBatches] = await Promise.all([
+      Medicine.find({ pharmacyId }).lean(),
+      Batch.find({ pharmacyId }).lean(),
+    ]);
+    const medById = new Map(meds.map(m => [String(m._id), m]));
+    const existingKeys = new Set();
+    for (const b of existingBatches) {
+      const med = medById.get(String(b.medicineId));
+      if (med) existingKeys.add(batchKey(med.name, med.strength || '', b.batchNo));
+    }
+
+    const seenInFile = new Set();
+    const rows = [];
+    let valid = 0;
+    let duplicates = 0;
+    let invalid = 0;
+
+    for (let i = 0; i < rawRows.length; i += 1) {
+      const raw = rawRows[i] || {};
+      const rowNumber = Number(raw.rowNumber) || (i + 1);
+      const checked = validateRegisterInput({
+        medicineName: raw.medicineName,
+        strength: raw.strength,
+        category: raw.category,
+        batchNo: raw.batchNo,
+        quantity: raw.quantity,
+        expiryDate: raw.expiryDate,
+        supplier: raw.supplier,
+        purchasePrice: raw.purchasePrice,
+      });
+      const { draft, missingFields, priceError } = checked;
+
+      let status = 'valid';
+      let error = '';
+      if (missingFields.length > 0 || priceError) {
+        status = 'invalid';
+        const parts = [];
+        if (missingFields.length > 0) parts.push(`missing/invalid: ${missingFields.join(', ')}`);
+        if (priceError) parts.push('invalid purchasePrice');
+        error = parts.join('; ');
+        invalid += 1;
+      } else {
+        const key = batchKey(draft.medicineName, draft.strength, draft.batchNo);
+        if (existingKeys.has(key)) {
+          status = 'duplicate';
+          error = 'Already exists in pharmacy';
+          duplicates += 1;
+        } else if (seenInFile.has(key)) {
+          status = 'duplicate';
+          error = 'Duplicate row inside import';
+          duplicates += 1;
+        } else {
+          seenInFile.add(key);
+          valid += 1;
+        }
+      }
+      rows.push({ rowNumber, ...draft, status, error });
+    }
+
+    return { rows, summary: { total: rows.length, valid, duplicates, invalid } };
+  }
+
+  // Invoice photo preview (Item 6) — extracts multiple items; missing batch/expiry stays empty; never writes to DB until confirm.
+  app.post('/api/imports/invoice/preview', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, (req, res, next) => {
+    upload.single('image')(req, res, async err => {
+      if (err) {
+        if (err.message === 'INVALID_FILE_TYPE') {
+          return res.status(400).json({ error: 'INVALID_FILE_TYPE', message: 'Only JPEG, PNG, or WebP images are allowed' });
+        }
+        return next(err);
+      }
+      try {
+        if (!req.file) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invoice image is required' });
+        }
+        const scanRes = await scanInvoiceImage({
+          buffer: req.file.buffer,
+          mimeType: req.file.mimetype,
+        });
+        if (!scanRes.ok) {
+          if (scanRes.reason === 'not_configured') {
+            return res.status(503).json({ error: 'NOT_CONFIGURED', message: scanRes.error });
+          }
+          if (scanRes.reason === 'rate_limited') {
+            return res.status(429).json({ error: 'RATE_LIMITED', message: scanRes.error });
+          }
+          return res.status(502).json({ error: 'SCAN_FAILED', message: scanRes.error });
+        }
+        const evaluated = await evaluateImportRows(scanRes.items || [], req.user.pharmacyId);
+        const job = await ImportJob.create({
+          pharmacyId: req.user.pharmacyId,
+          createdBy: req.user.id,
+          filename: String(req.file.originalname || 'invoice-photo').slice(0, 120),
+          status: 'pending',
+          rows: evaluated.rows,
+          summary: evaluated.summary,
+        });
+        return res.status(201).json({
+          importId: String(job._id),
+          filename: job.filename,
+          supplier: scanRes.supplier || '',
+          status: job.status,
+          summary: job.summary,
+          rows: job.rows,
+        });
+      } catch (innerErr) {
+        return next(innerErr);
+      }
+    });
+  });
+
+  // Update editable preview rows (Excel or invoice photo) without saving to Batch/Medicine.
+  app.patch('/api/imports/:id/rows', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const job = await ImportJob.findOne({
+        _id: req.params.id,
+        pharmacyId: req.user.pharmacyId,
+        status: 'pending',
+      });
+      if (!job) return res.status(404).json({ error: 'NOT_FOUND', message: 'Pending import preview not found' });
+      const rawRows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 200) : null;
+      if (!rawRows) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'rows array is required' });
+      }
+      const evaluated = await evaluateImportRows(rawRows, req.user.pharmacyId);
+      job.rows = evaluated.rows;
+      job.summary = evaluated.summary;
+      job.markModified('rows');
+      await job.save();
+      return res.json({
+        importId: String(job._id),
+        status: job.status,
+        summary: job.summary,
+        rows: job.rows,
+      });
+    } catch (err) {
+      return next(err);
+    }
   });
 
   // Excel import (B8) — preview first, confirm explicitly, report duplicates, scoped by pharmacyId.
