@@ -1176,4 +1176,30 @@ describe('A4-A5: Kaaliye Somali Chat with Mocked Gemini', () => {
     assert.ok(r400.data.reply.includes('400'));
     setGeminiFetch(null);
   });
+
+  it('clamps Kaaliye replies strictly to at most 5 non-empty lines', async () => {
+    setGeminiFetch(async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [{ text: 'Line 1\n\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7' }],
+          },
+        }],
+      }),
+    }));
+    const res = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'Warbixin' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.ok, true);
+    const lines = res.data.reply.split('\n').filter(l => l.trim().length > 0);
+    assert.equal(lines.length, 5);
+    assert.equal(lines[4], 'Line 5');
+    setGeminiFetch(null);
+  });
 });
