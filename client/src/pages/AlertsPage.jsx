@@ -1,8 +1,12 @@
 import { useEffect, useState, useCallback } from 'react';
-import { BellRing, Check, Mail, Play } from 'lucide-react';
+import { BellRing, Check, Mail, Play, MessageCircle } from 'lucide-react';
 import { apiRequest } from '../api';
 import { SO } from '../so';
 import StatusBadge from '../components/StatusBadge';
+
+function buildWhatsAppUrl(text) {
+  return `https://wa.me/?text=${encodeURIComponent(String(text || '').slice(0, 1800))}`;
+}
 
 export default function AlertsPage({ user, disabled, onChanged }) {
   const [items, setItems] = useState([]);
@@ -94,16 +98,31 @@ export default function AlertsPage({ user, disabled, onChanged }) {
           <BellRing className="h-5 w-5 text-primary" aria-hidden="true" />
           <span>{SO.alerts.title}</span>
         </h2>
-        {user.role === 'owner' && (
-          <button
-            disabled={disabled || running}
-            onClick={runNow}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-primary text-white font-semibold px-3.5 py-2 text-sm disabled:opacity-50"
-          >
-            <Play className="h-4 w-4" aria-hidden="true" />
-            <span>{running ? SO.alerts.running : SO.alerts.runNow}</span>
-          </button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {items.length > 0 && (
+            <a
+              href={buildWhatsAppUrl(
+                [SO.alerts.whatsappHeader, ...items.slice(0, 10).map(a => `- ${a.message}`)].join('\n')
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-normal text-white font-semibold px-3.5 py-2 text-sm"
+            >
+              <MessageCircle className="h-4 w-4" aria-hidden="true" />
+              <span>{SO.alerts.sendWhatsAppAll}</span>
+            </a>
+          )}
+          {user.role === 'owner' && (
+            <button
+              disabled={disabled || running}
+              onClick={runNow}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-primary text-white font-semibold px-3.5 py-2 text-sm disabled:opacity-50"
+            >
+              <Play className="h-4 w-4" aria-hidden="true" />
+              <span>{running ? SO.alerts.running : SO.alerts.runNow}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {!emailConfigured && (
@@ -146,22 +165,33 @@ export default function AlertsPage({ user, disabled, onChanged }) {
                 </span>
               </div>
               <p className="text-sm font-medium text-ink">{a.message}</p>
-              <div className="flex items-center justify-between gap-2 text-xs text-muted">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
                 <span>{a.expiryDate}</span>
-                {a.readAt ? (
-                  <span className="inline-flex items-center gap-1 text-normal font-semibold">
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    {SO.alerts.read}
-                  </span>
-                ) : (
-                  <button
-                    disabled={disabled}
-                    onClick={() => markRead(a.id)}
-                    className="rounded-lg bg-slate-100 hover:bg-slate-200 text-ink font-semibold px-3 py-1.5 min-h-[36px] disabled:opacity-50"
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={buildWhatsAppUrl(a.message)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-normal text-white font-semibold px-3 py-1.5 min-h-[36px]"
                   >
-                    {SO.alerts.markRead}
-                  </button>
-                )}
+                    <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{SO.alerts.sendWhatsApp}</span>
+                  </a>
+                  {a.readAt ? (
+                    <span className="inline-flex items-center gap-1 text-normal font-semibold">
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      {SO.alerts.read}
+                    </span>
+                  ) : (
+                    <button
+                      disabled={disabled}
+                      onClick={() => markRead(a.id)}
+                      className="rounded-lg bg-slate-100 hover:bg-slate-200 text-ink font-semibold px-3 py-1.5 min-h-[36px] disabled:opacity-50"
+                    >
+                      {SO.alerts.markRead}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           ))}

@@ -38,7 +38,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] B4 Actions (quantity, finished, removed) with ActionLog
 - [x] B5 Daily expiry job (7/30/60/90, configurable); no duplicate alerts
 - [x] B6 Email delivery for alerts; dashboard alerts still work if email fails
-- [ ] B7 "U dir WhatsApp" button on Alerts using a `wa.me` link, sent by the user
+- [x] B7 "U dir WhatsApp" button on Alerts using a `wa.me` link, sent by the user
 - [x] B8 Excel import with `daawooyin-template.xlsx` (sheet "Daawooyin"), preview, confirm, report duplicates, `YYYY-MM` = last day
 - [x] F1 Login screen and layout
 - [x] F2 Add batch (phone, under one minute)
