@@ -35,6 +35,14 @@ medicine.index(
   { unique: true, partialFilterExpression: { barcode: { $type: 'string', $gt: '' } } }
 );
 
+const barcodeCatalogue = new Schema({
+  barcode: { type: String, required: true, trim: true, maxlength: 128 },
+  name: { type: String, required: true, trim: true, maxlength: 200 },
+  strength: { type: String, trim: true, default: '', maxlength: 80 },
+  form: { type: String, required: true, trim: true, maxlength: 80 },
+}, { versionKey: false, strict: 'throw' });
+barcodeCatalogue.index({ barcode: 1 }, { unique: true });
+
 const batch = new Schema({
   pharmacyId: ref('Pharmacy'),
   medicineId: ref('Medicine'),
@@ -117,6 +125,7 @@ const agentProposal = new Schema({
   pharmacyId: ref('Pharmacy'),
   createdBy: ref('User'),
   kind: { type: String, enum: ['stock_action', 'register_batch'], default: 'stock_action' },
+  barcodeSource: { type: String, enum: ['', 'pharmacy', 'catalogue', 'unknown'], default: '' },
   batchId: {
     type: Schema.Types.ObjectId,
     ref: 'Batch',
@@ -159,6 +168,7 @@ module.exports = {
   Pharmacy: model('Pharmacy', pharmacy),
   User: model('User', user),
   Medicine: model('Medicine', medicine),
+  BarcodeCatalogue: model('BarcodeCatalogue', barcodeCatalogue),
   Batch: model('Batch', batch),
   Alert: model('Alert', alert),
   ActionLog: model('ActionLog', actionLog),

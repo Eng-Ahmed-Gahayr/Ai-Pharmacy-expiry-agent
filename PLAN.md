@@ -57,6 +57,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] S2 Invoice photo multi-item extraction into editable preview; missing batch/expiry stays empty; saves only on `Xaqiiji`
 - [x] S3 Barcode intake with pharmacy-only medicine lookup, GS1 DataMatrix batch/expiry, editable draft, and save on `Xaqiiji`
 - [x] S4 Barcode image upload decoded in-browser, with manual-number fallback and camera scanning retained
+- [x] S5 Shared barcode catalogue with pharmacy-first lookup, confirmation-only inserts, and admin corrections
 
 ## 4. Testing (also after every task above)
 - [x] T1 API tests: validation, duplicates, dates around midnight

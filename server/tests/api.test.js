@@ -38,6 +38,7 @@ const {
   DailySummary,
   AgentProposal,
   ImportJob,
+  BarcodeCatalogue,
 } = require('../models');
 
 let server;
@@ -85,6 +86,7 @@ before(async () => {
     DailySummary.deleteMany({}),
     AgentProposal.deleteMany({}),
     ImportJob.deleteMany({}),
+    BarcodeCatalogue.deleteMany({}),
   ]);
   await Promise.all([
     Pharmacy.syncIndexes(),
@@ -92,6 +94,7 @@ before(async () => {
     Medicine.syncIndexes(),
     Batch.syncIndexes(),
     Alert.syncIndexes(),
+    BarcodeCatalogue.syncIndexes(),
   ]);
 
   await User.create({
@@ -339,6 +342,7 @@ describe('B3-B4 & T1: Medicines, Batches, Expiry Edge Cases, Actions', () => {
         batchNo: 'BAD-CHECK',
         quantity: 1,
         expiryDate: '2027-05',
+        confirm: true,
       },
     });
     assert.equal(badBarcodeCheck.status, 400);
@@ -479,6 +483,7 @@ describe('B3-B4 & T1: Medicines, Batches, Expiry Edge Cases, Actions', () => {
         batchNo: unknown.data.batchNo,
         quantity: 7,
         expiryDate: unknown.data.expiryDate,
+        confirm: true,
       },
     });
     assert.equal(saved.status, 201);
@@ -508,6 +513,7 @@ describe('B3-B4 & T1: Medicines, Batches, Expiry Edge Cases, Actions', () => {
         batchNo: 'LOT-D',
         quantity: 1,
         expiryDate: '2029-06',
+        confirm: true,
       },
     });
     assert.equal(conflict.status, 409);
@@ -1787,6 +1793,255 @@ describe('Items 4-6: Daily Priorities, Supplier Return Draft, Invoice Photo Impo
     assert.equal(conf.data.inserted, 2);
     assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount + 2);
     setGeminiFetch(null);
+  });
+});
+
+describe('S5: Shared Barcode Catalogue', () => {
+  it('uses pharmacy medicines before shared data and exposes only the four catalogue fields', async () => {
+    const barcode = '2000000000046';
+    await BarcodeCatalogue.create({
+      barcode,
+      name: 'Shared Catalogue Medicine',
+      strength: '10mg',
+      form: 'Kiniini (Tablet)',
+    });
+    await Medicine.create({
+      pharmacyId: pharmA.id,
+      name: 'Private Pharmacy A Medicine',
+      strength: '500mg',
+      category: 'Kabsul (Capsule)',
+      barcode,
+    });
+
+    const pharmacyFirst = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { barcode, format: 'EAN_13' },
+    });
+    assert.equal(pharmacyFirst.status, 200);
+    assert.equal(pharmacyFirst.data.source, 'pharmacy');
+    assert.equal(pharmacyFirst.data.medicine.name, 'Private Pharmacy A Medicine');
+    assert.equal(pharmacyFirst.data.medicine.strength, '500mg');
+    assert.equal(pharmacyFirst.data.medicine.category, 'Kabsul (Capsule)');
+
+    const catalogueFallback = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerBToken,
+      body: { barcode, format: 'EAN_13' },
+    });
+    assert.equal(catalogueFallback.status, 200);
+    assert.equal(catalogueFallback.data.source, 'catalogue');
+    assert.deepEqual(catalogueFallback.data.medicine, {
+      name: 'Shared Catalogue Medicine',
+      strength: '10mg',
+      category: 'Kiniini (Tablet)',
+    });
+    assert.equal('pharmacyId' in catalogueFallback.data, false);
+    assert.equal('stock' in catalogueFallback.data, false);
+    assert.equal('price' in catalogueFallback.data, false);
+    assert.equal('batches' in catalogueFallback.data, false);
+
+    const deniedList = await api('/api/admin/barcode-catalogue', { token: ownerAToken });
+    assert.equal(deniedList.status, 403);
+    const listed = await api('/api/admin/barcode-catalogue', { token: adminToken });
+    assert.equal(listed.status, 200);
+    const listedEntry = listed.data.items.find(item => item.barcode === barcode);
+    assert.deepEqual(Object.keys(listedEntry).sort(), ['barcode', 'form', 'name', 'strength']);
+    assert.deepEqual(listedEntry, {
+      barcode,
+      name: 'Shared Catalogue Medicine',
+      strength: '10mg',
+      form: 'Kiniini (Tablet)',
+    });
+
+    const forbiddenFields = await api(`/api/admin/barcode-catalogue/${barcode}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { name: 'Ignored', pharmacyId: String(pharmA.id), stock: 20 },
+    });
+    assert.equal(forbiddenFields.status, 400);
+    const ownerCorrection = await api(`/api/admin/barcode-catalogue/${barcode}`, {
+      method: 'PATCH',
+      token: ownerAToken,
+      body: { name: 'Owner cannot correct' },
+    });
+    assert.equal(ownerCorrection.status, 403);
+
+    const corrected = await api(`/api/admin/barcode-catalogue/${barcode}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { name: 'Corrected Shared Name', strength: '20mg', form: 'Sharoobo (Syrup)' },
+    });
+    assert.equal(corrected.status, 200);
+    assert.deepEqual(corrected.data.item, {
+      barcode,
+      name: 'Corrected Shared Name',
+      strength: '20mg',
+      form: 'Sharoobo (Syrup)',
+    });
+    const checkedLookup = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerBToken,
+      body: { barcode, format: 'EAN_13' },
+    });
+    assert.equal(checkedLookup.data.source, 'catalogue');
+    assert.equal(checkedLookup.data.medicine.name, 'Corrected Shared Name');
+
+    const proposal = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerBToken,
+      body: { barcode, barcodeFormat: 'EAN_13' },
+    });
+    assert.equal(proposal.status, 200);
+    assert.equal(proposal.data.drafts[0].barcodeSource, 'catalogue');
+    assert.ok(proposal.data.reply.includes('Hubi magaca'));
+    assert.equal(proposal.data.drafts[0].payload.medicineName, 'Corrected Shared Name');
+    assert.equal(proposal.data.drafts[0].payload.strength, '20mg');
+    assert.equal(proposal.data.drafts[0].payload.category, 'Sharoobo (Syrup)');
+
+    const edited = await api(`/api/agent/proposals/${proposal.data.drafts[0].id}`, {
+      method: 'PATCH',
+      token: ownerBToken,
+      body: {
+        payload: {
+          medicineName: 'B Confirmed Name',
+          strength: '30mg',
+          category: 'Kabsul (Capsule)',
+          batchNo: 'CAT-01',
+          quantity: 3,
+          expiryDate: '2028-07',
+        },
+      },
+    });
+    assert.equal(edited.status, 200);
+    const confirmed = await api(`/api/agent/proposals/${proposal.data.drafts[0].id}/confirm`, {
+      method: 'POST',
+      token: ownerBToken,
+      body: { confirm: true },
+    });
+    assert.equal(confirmed.status, 200);
+    const catalogueAfterConfirm = await BarcodeCatalogue.findOne({ barcode }).lean();
+    assert.equal(catalogueAfterConfirm.name, 'Corrected Shared Name');
+    assert.equal(catalogueAfterConfirm.strength, '20mg');
+    assert.equal(catalogueAfterConfirm.form, 'Sharoobo (Syrup)');
+    const pharmacyBAfterConfirm = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerBToken,
+      body: { barcode, format: 'EAN_13' },
+    });
+    assert.equal(pharmacyBAfterConfirm.data.source, 'pharmacy');
+    assert.equal(pharmacyBAfterConfirm.data.medicine.name, 'B Confirmed Name');
+  });
+
+  it('adds an unknown barcode only after a confirmed draft and shares only medicine facts', async () => {
+    const barcode = '2000000000053';
+    assert.equal(await BarcodeCatalogue.findOne({ barcode }).lean(), null);
+
+    const lookup = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { barcode, format: 'EAN_13' },
+    });
+    assert.equal(lookup.data.source, 'unknown');
+    assert.equal(lookup.data.medicine, null);
+    assert.equal(await BarcodeCatalogue.findOne({ barcode }).lean(), null);
+
+    const draft = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { barcode, barcodeFormat: 'EAN_13' },
+    });
+    assert.equal(draft.status, 200);
+    assert.equal(draft.data.drafts[0].barcodeSource, 'unknown');
+    assert.equal(await Medicine.findOne({ pharmacyId: pharmA.id, barcode }).lean(), null);
+    assert.equal(await BarcodeCatalogue.findOne({ barcode }).lean(), null);
+
+    const notConfirmed = await api(`/api/agent/proposals/${draft.data.drafts[0].id}/confirm`, {
+      method: 'POST',
+      token: ownerAToken,
+      body: {},
+    });
+    assert.equal(notConfirmed.status, 400);
+    assert.equal(await BarcodeCatalogue.findOne({ barcode }).lean(), null);
+
+    const edited = await api(`/api/agent/proposals/${draft.data.drafts[0].id}`, {
+      method: 'PATCH',
+      token: ownerAToken,
+      body: {
+        payload: {
+          medicineName: 'First Confirmed Name',
+          strength: '250mg',
+          category: 'Kiniini (Tablet)',
+          batchNo: 'CAT-NEW-01',
+          quantity: 9,
+          expiryDate: '2028-08',
+        },
+      },
+    });
+    assert.equal(edited.status, 200);
+    assert.equal(await BarcodeCatalogue.findOne({ barcode }).lean(), null);
+
+    const confirmed = await api(`/api/agent/proposals/${draft.data.drafts[0].id}/confirm`, {
+      method: 'POST',
+      token: ownerAToken,
+      body: { confirm: true },
+    });
+    assert.equal(confirmed.status, 200);
+    const entry = await BarcodeCatalogue.findOne({ barcode }).lean();
+    assert.deepEqual(Object.keys(entry).filter(key => key !== '_id').sort(), ['barcode', 'form', 'name', 'strength']);
+    assert.deepEqual(entry, {
+      _id: entry._id,
+      barcode,
+      name: 'First Confirmed Name',
+      strength: '250mg',
+      form: 'Kiniini (Tablet)',
+    });
+    const otherPharmacy = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerBToken,
+      body: { barcode, format: 'EAN_13' },
+    });
+    assert.equal(otherPharmacy.data.source, 'catalogue');
+    assert.deepEqual(otherPharmacy.data.medicine, {
+      name: 'First Confirmed Name',
+      strength: '250mg',
+      category: 'Kiniini (Tablet)',
+    });
+  });
+
+  it('requires confirmation before a direct barcode batch can add a shared entry', async () => {
+    const barcode = '2000000000060';
+    const baseInput = {
+      medicineName: 'Direct Confirmed Name',
+      strength: '125mg',
+      category: 'Kiniini (Tablet)',
+      barcode,
+      batchNo: 'CAT-DIRECT-01',
+      quantity: 8,
+      expiryDate: '2028-09',
+    };
+    const unconfirmed = await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: baseInput,
+    });
+    assert.equal(unconfirmed.status, 400);
+    assert.equal(unconfirmed.data.error, 'CONFIRMATION_REQUIRED');
+    assert.equal(await BarcodeCatalogue.findOne({ barcode }).lean(), null);
+
+    const confirmed = await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { ...baseInput, confirm: true },
+    });
+    assert.equal(confirmed.status, 201);
+    const entry = await BarcodeCatalogue.findOne({ barcode }).select('barcode name strength form -_id').lean();
+    assert.deepEqual(entry, {
+      barcode,
+      name: 'Direct Confirmed Name',
+      strength: '125mg',
+      form: 'Kiniini (Tablet)',
+    });
   });
 });
 

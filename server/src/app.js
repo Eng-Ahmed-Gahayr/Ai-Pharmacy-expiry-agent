@@ -17,6 +17,7 @@ const {
   DailySummary,
   AgentProposal,
   ImportJob,
+  BarcodeCatalogue,
 } = require('../models');
 const { parseExpiry, mogadishuDateKey, formatUtcDate, rankDailyPriorities } = require('../expiry');
 const { getConfig, isEmailConfigured, isLlmConfigured } = require('./config');
@@ -71,6 +72,37 @@ const excelUpload = multer({
     return cb(new Error('INVALID_EXCEL_TYPE'));
   },
 });
+
+function barcodeCatalogueItem(entry) {
+  return {
+    barcode: String(entry.barcode),
+    name: entry.name,
+    strength: entry.strength || '',
+    form: entry.form,
+  };
+}
+
+async function addBarcodeCatalogueEntryIfMissing({ barcode, name, strength, form }) {
+  const item = {
+    barcode: String(barcode || '').trim(),
+    name: String(name || '').trim(),
+    strength: String(strength || '').trim(),
+    form: String(form || '').trim(),
+  };
+  if (!item.barcode || !item.name || !item.form) return;
+  if (item.barcode.length > 128 || item.name.length > 200 || item.strength.length > 80 || item.form.length > 80) return;
+
+  try {
+    await BarcodeCatalogue.updateOne(
+      { barcode: item.barcode },
+      { $setOnInsert: item },
+      { upsert: true, runValidators: true }
+    );
+  } catch (err) {
+    // Concurrent confirmations can race on the unique barcode index; the winner stays authoritative.
+    if (err?.code !== 11000) throw err;
+  }
+}
 
 function createApp() {
   const cfg = getConfig();
@@ -307,6 +339,68 @@ function createApp() {
   });
 
   // Admin SaaS management (B2, M2, M4)
+  app.get('/api/admin/barcode-catalogue', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const filter = {};
+      if (req.query.q) {
+        const q = String(req.query.q).trim().slice(0, 120);
+        if (q) filter.$or = [
+          { barcode: new RegExp(escapeRegex(q), 'i') },
+          { name: new RegExp(escapeRegex(q), 'i') },
+          { strength: new RegExp(escapeRegex(q), 'i') },
+          { form: new RegExp(escapeRegex(q), 'i') },
+        ];
+      }
+      const entries = await BarcodeCatalogue.find(filter)
+        .select('barcode name strength form -_id')
+        .sort({ name: 1, barcode: 1 })
+        .limit(1000)
+        .lean();
+      return res.json({ items: entries.map(barcodeCatalogueItem) });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.patch('/api/admin/barcode-catalogue/:barcode', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const barcode = String(req.params.barcode || '').trim();
+      if (!barcode || barcode.length > 128) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'A valid barcode is required' });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const allowedFields = new Set(['name', 'strength', 'form']);
+      if (Object.keys(body).some(field => !allowedFields.has(field))) {
+        return res.status(400).json({ error: 'INVALID_FIELDS', message: 'Only name, strength, and form can be corrected' });
+      }
+      const update = {};
+      for (const field of allowedFields) {
+        if (body[field] === undefined) continue;
+        if (typeof body[field] !== 'string') {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: `${field} must be text` });
+        }
+        update[field] = body[field].trim();
+      }
+      if (Object.keys(update).length === 0 || ('name' in update && !update.name) || ('form' in update && !update.form)) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'A non-empty name or form correction is required' });
+      }
+      if (update.name?.length > 200 || update.strength?.length > 80 || update.form?.length > 80) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'A catalogue field is too long' });
+      }
+
+      const entry = await BarcodeCatalogue.findOneAndUpdate(
+        { barcode },
+        { $set: update },
+        { returnDocument: 'after', runValidators: true }
+      ).select('barcode name strength form -_id').lean();
+      if (!entry) return res.status(404).json({ error: 'NOT_FOUND', message: 'Barcode catalogue entry not found' });
+      return res.json({ item: barcodeCatalogueItem(entry) });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   app.get('/api/admin/pharmacies', requireAuth, requireRole('admin'), async (_req, res, next) => {
     try {
       const pharmacies = await Pharmacy.find().sort({ createdAt: -1 }).lean();
@@ -562,16 +656,24 @@ function createApp() {
         pharmacyId: req.user.pharmacyId,
         barcode: scan.barcode,
       }).lean();
+      const catalogueEntry = med ? null : await BarcodeCatalogue.findOne({ barcode: scan.barcode })
+        .select('barcode name strength form -_id')
+        .lean();
       return res.json({
         barcode: scan.barcode,
         isGs1DataMatrix: scan.isGs1DataMatrix,
         batchNo: scan.batchNo,
         expiryDate: scan.expiryDate,
+        source: med ? 'pharmacy' : catalogueEntry ? 'catalogue' : 'unknown',
         medicine: med ? {
           id: String(med._id),
           name: med.name,
           strength: med.strength || '',
           category: med.category,
+        } : catalogueEntry ? {
+          name: catalogueEntry.name,
+          strength: catalogueEntry.strength || '',
+          category: catalogueEntry.form,
         } : null,
       });
     } catch (err) {
@@ -631,6 +733,9 @@ function createApp() {
 
   app.post('/api/batches', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
     try {
+      if (req.body?.barcode && req.body?.confirm !== true) {
+        return res.status(400).json({ error: 'CONFIRMATION_REQUIRED', message: 'Explicit human confirmation is required for a barcode batch' });
+      }
       const created = await createBatchRecord({
         pharmacyId: req.user.pharmacyId,
         pharmacy: req.pharmacy,
@@ -641,6 +746,14 @@ function createApp() {
       });
       if (!created.ok) {
         return res.status(created.status).json({ error: created.error, message: created.message });
+      }
+      if (req.body?.barcode) {
+        await addBarcodeCatalogueEntryIfMissing({
+          barcode: req.body.barcode,
+          name: req.body.medicineName,
+          strength: req.body.strength,
+          form: req.body.category,
+        });
       }
       return res.status(201).json({ item: created.item });
     } catch (err) {
@@ -1117,6 +1230,7 @@ function createApp() {
     return {
       id: String(p._id),
       kind: p.kind || 'stock_action',
+      barcodeSource: p.barcodeSource || '',
       batchId: p.batchId ? String(p.batchId) : null,
       batchNo: b ? b.batchNo : (p.payload?.batchNo || ''),
       medicineName: b ? (medMap.get(String(b.medicineId)) || '') : (p.payload?.medicineName || ''),
@@ -1185,10 +1299,13 @@ function createApp() {
           }
 
           const med = await Medicine.findOne({ pharmacyId, barcode: scan.barcode }).lean();
+          const catalogueEntry = med ? null : await BarcodeCatalogue.findOne({ barcode: scan.barcode })
+            .select('barcode name strength form -_id')
+            .lean();
           const checked = validateRegisterInput({
-            medicineName: med?.name || '',
-            strength: med?.strength || '',
-            category: med?.category || '',
+            medicineName: med?.name || catalogueEntry?.name || '',
+            strength: med?.strength || catalogueEntry?.strength || '',
+            category: med?.category || catalogueEntry?.form || '',
             barcode: scan.barcode,
             batchNo: scan.batchNo,
             quantity: '',
@@ -1205,6 +1322,7 @@ function createApp() {
             createdBy: req.user.id,
             kind: 'register_batch',
             type: 'register_batch',
+            barcodeSource: med ? 'pharmacy' : catalogueEntry ? 'catalogue' : 'unknown',
             payload: checked.draft,
             missingFields: checked.missingFields,
             note: '',
@@ -1213,7 +1331,9 @@ function createApp() {
           const formatted = formatProposal(proposal.toObject());
           const reply = med
             ? 'Barcode-ka waa la akhriyey, dawadii farmashigan ayaana la helay. Magaca, nooca iyo xoogga waa la buuxiyey. Buuxi meelaha maqan ee batch-ka, tirada iyo taariikhda dhicitaanka, kadib guji Xaqiiji.'
-            : 'Barcode-kan farmashigan kuma kaydsana. Magaca dawada hal mar geli, kadib buuxi nooca iyo meelaha batch-ka, tirada iyo taariikhda dhicitaanka ee maqan. Guji Xaqiiji markaad hubiso.';
+            : catalogueEntry
+              ? 'Barcode-ka waxaa laga helay buugga dawooyinka wadaagga. Magaca, nooca iyo xoogga waa la buuxiyey — Hubi magaca. Buuxi batch-ka, tirada iyo taariikhda dhicitaanka, kadib guji Xaqiiji.'
+              : 'Barcode-kan farmashigan kuma kaydsana. Magaca dawada hal mar geli, kadib buuxi nooca iyo meelaha batch-ka, tirada iyo taariikhda dhicitaanka ee maqan. Guji Xaqiiji markaad hubiso.';
           return res.json({
             ok: true,
             provider: 'barcode',
@@ -1711,6 +1831,14 @@ function createApp() {
         });
         if (!created.ok) {
           return res.status(created.status).json({ error: created.error, message: created.message });
+        }
+        if (proposal.payload?.barcode) {
+          await addBarcodeCatalogueEntryIfMissing({
+            barcode: proposal.payload.barcode,
+            name: proposal.payload.medicineName,
+            strength: proposal.payload.strength,
+            form: proposal.payload.category,
+          });
         }
         proposal.status = 'confirmed';
         proposal.batchId = created.batch._id;

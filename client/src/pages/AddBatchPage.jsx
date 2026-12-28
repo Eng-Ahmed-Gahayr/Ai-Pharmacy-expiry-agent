@@ -27,6 +27,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
   const [supplier, setSupplier] = useState('');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [barcode, setBarcode] = useState('');
+  const [barcodeSource, setBarcodeSource] = useState('');
   const [barcodeScanOpen, setBarcodeScanOpen] = useState(false);
   const [barcodeBusy, setBarcodeBusy] = useState(false);
   const [barcodeImageBusy, setBarcodeImageBusy] = useState(false);
@@ -117,6 +118,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
     setBarcodeBusy(true);
     setBarcodeErr('');
     setBarcodeMsg('');
+    setBarcodeSource('');
     setError('');
     try {
       const result = await apiRequest('/medicines/barcode-lookup', {
@@ -124,6 +126,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
         body: { barcode: rawBarcode, format },
       });
       setBarcode(result.barcode);
+      setBarcodeSource(result.source || 'unknown');
       setManualBarcode(result.barcode);
       setBatchNo(result.batchNo || '');
       setExpiryDate(result.expiryDate || '');
@@ -141,7 +144,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           setCategorySelect('Kale');
           setCustomCategory(result.medicine.category);
         }
-        setBarcodeMsg(SO.addBatch.barcode.found);
+        setBarcodeMsg(result.source === 'catalogue' ? SO.addBatch.barcode.catalogueFound : SO.addBatch.barcode.found);
       } else {
         setMedicineName('');
         setStrength('');
@@ -250,6 +253,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           expiryDate: expiryDate.trim(),
           supplier: supplier.trim(),
           purchasePrice: purchasePrice === '' ? undefined : Number(purchasePrice),
+          confirm: barcode ? true : undefined,
         },
       });
       setSuccess(SO.addBatch.saved);
@@ -261,6 +265,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       setSupplier('');
       setPurchasePrice('');
       setBarcode('');
+      setBarcodeSource('');
       setBarcodeMsg('');
       setScanMsg('');
       if (onSaved) onSaved();
@@ -580,6 +585,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
         <div>
           <label className="block text-sm font-semibold mb-1">
             {SO.addBatch.medicineName} <span className="text-expired">*</span>
+            {barcodeSource === 'catalogue' && <span className="ml-2 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-950">{SO.addBatch.barcode.verifyName}</span>}
           </label>
           <input
             type="text"

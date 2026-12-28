@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Building2, Users, FileText } from 'lucide-react';
+import { Building2, Users, FileText, Barcode } from 'lucide-react';
 import { apiRequest } from '../api';
 import { SO } from '../so';
 
@@ -9,6 +9,9 @@ export default function AdminPage() {
   const [users, setUsers] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [errors, setErrors] = useState([]);
+  const [barcodeCatalogue, setBarcodeCatalogue] = useState([]);
+  const [barcodeCatalogueDraft, setBarcodeCatalogueDraft] = useState(null);
+  const [barcodeCatalogueSaving, setBarcodeCatalogueSaving] = useState(false);
   const [jobWarning, setJobWarning] = useState(null);
 
   const [name, setName] = useState('');
@@ -22,17 +25,19 @@ export default function AdminPage() {
 
   const load = useCallback(async () => {
     try {
-      const [pRes, uRes, jRes, eRes] = await Promise.all([
+      const [pRes, uRes, jRes, eRes, cRes] = await Promise.all([
         apiRequest('/admin/pharmacies'),
         apiRequest('/admin/users'),
         apiRequest('/admin/jobs'),
         apiRequest('/admin/errors'),
+        apiRequest('/admin/barcode-catalogue'),
       ]);
       setPharmacies(pRes.items || []);
       setUsers(uRes.items || []);
       setJobs(jRes.items || []);
       setJobWarning(jRes.warning || null);
       setErrors(eRes.items || []);
+      setBarcodeCatalogue(cRes.items || []);
     } catch (err) {
       setError(err.message || SO.genericError);
     }
@@ -95,6 +100,31 @@ export default function AdminPage() {
     }
   }
 
+  async function saveBarcodeCatalogueEntry(event) {
+    event.preventDefault();
+    if (!barcodeCatalogueDraft) return;
+    setMsg('');
+    setError('');
+    setBarcodeCatalogueSaving(true);
+    try {
+      await apiRequest(`/admin/barcode-catalogue/${encodeURIComponent(barcodeCatalogueDraft.barcode)}`, {
+        method: 'PATCH',
+        body: {
+          name: barcodeCatalogueDraft.name,
+          strength: barcodeCatalogueDraft.strength,
+          form: barcodeCatalogueDraft.form,
+        },
+      });
+      setBarcodeCatalogueDraft(null);
+      setMsg(SO.admin.barcodeCatalogueSaved);
+      await load();
+    } catch (err) {
+      setError(err.message || SO.genericError);
+    } finally {
+      setBarcodeCatalogueSaving(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <h2 className="text-xl font-bold">{SO.admin.title}</h2>
@@ -111,6 +141,10 @@ export default function AdminPage() {
         <button onClick={() => setTab('logs')} className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold ${tab === 'logs' ? 'bg-primary text-white' : 'bg-white border border-slate-300'}`}>
           <FileText className="h-4 w-4" aria-hidden="true" />
           <span>{SO.admin.logsTab}</span>
+        </button>
+        <button onClick={() => setTab('barcode-catalogue')} className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold ${tab === 'barcode-catalogue' ? 'bg-primary text-white' : 'bg-white border border-slate-300'}`}>
+          <Barcode className="h-4 w-4" aria-hidden="true" />
+          <span>{SO.admin.barcodeCatalogueTab}</span>
         </button>
       </div>
 
@@ -203,6 +237,41 @@ export default function AdminPage() {
               </ul>
             )}
           </div>
+        </div>
+      )}
+
+      {tab === 'barcode-catalogue' && (
+        <div className="space-y-3">
+          <h3 className="font-bold text-sm">{SO.admin.barcodeCatalogueTitle}</h3>
+          {barcodeCatalogue.length === 0 ? <p className="text-sm text-muted">{SO.admin.barcodeCatalogueEmpty}</p> : (
+            <div className="space-y-2">
+              {barcodeCatalogue.map(entry => (
+                <div key={entry.barcode} className="bg-card rounded-xl p-4 border border-slate-200">
+                  {barcodeCatalogueDraft?.barcode === entry.barcode ? (
+                    <form onSubmit={saveBarcodeCatalogueEntry} className="space-y-2">
+                      <code className="block text-xs break-all text-muted">{entry.barcode}</code>
+                      <input required maxLength={200} aria-label={SO.admin.barcodeCatalogueName} placeholder={SO.admin.barcodeCatalogueName} value={barcodeCatalogueDraft.name} onChange={event => setBarcodeCatalogueDraft(prev => ({ ...prev, name: event.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      <input maxLength={80} aria-label={SO.admin.barcodeCatalogueStrength} placeholder={SO.admin.barcodeCatalogueStrength} value={barcodeCatalogueDraft.strength} onChange={event => setBarcodeCatalogueDraft(prev => ({ ...prev, strength: event.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      <input required maxLength={80} aria-label={SO.admin.barcodeCatalogueForm} placeholder={SO.admin.barcodeCatalogueForm} value={barcodeCatalogueDraft.form} onChange={event => setBarcodeCatalogueDraft(prev => ({ ...prev, form: event.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      <div className="flex gap-2">
+                        <button type="submit" disabled={barcodeCatalogueSaving} className="rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{SO.admin.barcodeCatalogueSave}</button>
+                        <button type="button" disabled={barcodeCatalogueSaving} onClick={() => setBarcodeCatalogueDraft(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold">{SO.admin.barcodeCatalogueCancel}</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <strong>{entry.name}</strong>
+                        <div className="text-xs text-muted">{entry.strength || '—'} · {entry.form}</div>
+                        <code className="block text-xs break-all text-muted">{entry.barcode}</code>
+                      </div>
+                      <button type="button" onClick={() => setBarcodeCatalogueDraft({ ...entry })} className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-semibold">{SO.admin.barcodeCatalogueEdit}</button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

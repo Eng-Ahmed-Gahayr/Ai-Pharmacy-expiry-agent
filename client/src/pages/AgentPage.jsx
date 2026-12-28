@@ -97,6 +97,7 @@ function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
       {!editing ? (
         draft.kind === 'register_batch' ? (
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+            {draft.barcodeSource === 'catalogue' && <div className="col-span-2"><span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-950">{SO.addBatch.barcode.verifyName}</span></div>}
             <div><span className="text-muted">{SO.agent.chatFieldLabels.medicineName}:</span> <strong>{p.medicineName || '—'} {p.strength || ''}</strong></div>
             <div><span className="text-muted">{SO.agent.chatFieldLabels.category}:</span> <strong>{p.category || '—'}</strong></div>
             {p.barcode && <div className="col-span-2"><span className="text-muted">{SO.agent.chatFieldLabels.barcode}:</span> <code className="break-all">{p.barcode}</code></div>}
@@ -122,6 +123,7 @@ function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
         <form onSubmit={saveEdit} className="space-y-2">
           {draft.kind === 'register_batch' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {draft.barcodeSource === 'catalogue' && <p className="sm:col-span-2 text-xs font-bold text-amber-900">{SO.addBatch.barcode.verifyName}</p>}
               <input value={medicineName} onChange={e => setMedicineName(e.target.value)} placeholder={SO.agent.chatFieldLabels.medicineName} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
               <input value={strength} onChange={e => setStrength(e.target.value)} placeholder={SO.addBatch.strengthPlaceholder} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
               <input value={category} onChange={e => setCategory(e.target.value)} placeholder={SO.agent.chatFieldLabels.category} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
