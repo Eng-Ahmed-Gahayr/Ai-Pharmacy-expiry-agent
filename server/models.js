@@ -132,6 +132,24 @@ const agentProposal = new Schema({
 }, opts);
 agentProposal.index({ pharmacyId: 1, status: 1, createdAt: -1 });
 
+const importJob = new Schema({
+  pharmacyId: ref('Pharmacy'),
+  createdBy: ref('User'),
+  filename: { type: String, trim: true, default: '' },
+  status: { type: String, enum: ['pending', 'confirmed', 'cancelled'], default: 'pending' },
+  rows: { type: [Schema.Types.Mixed], default: [] },
+  summary: {
+    total: { type: Number, default: 0 },
+    valid: { type: Number, default: 0 },
+    duplicates: { type: Number, default: 0 },
+    invalid: { type: Number, default: 0 },
+  },
+  result: { type: Schema.Types.Mixed },
+  resolvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  resolvedAt: Date,
+}, opts);
+importJob.index({ pharmacyId: 1, createdAt: -1 });
+
 module.exports = {
   Pharmacy: model('Pharmacy', pharmacy),
   User: model('User', user),
@@ -143,4 +161,5 @@ module.exports = {
   ErrorLog: model('ErrorLog', errorLog),
   DailySummary: model('DailySummary', dailySummary),
   AgentProposal: model('AgentProposal', agentProposal),
+  ImportJob: model('ImportJob', importJob),
 };

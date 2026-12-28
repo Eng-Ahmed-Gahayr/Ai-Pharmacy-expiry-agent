@@ -34,6 +34,7 @@ const {
   ErrorLog,
   DailySummary,
   AgentProposal,
+  ImportJob,
 } = require('../models');
 
 let server;
@@ -80,6 +81,7 @@ before(async () => {
     ErrorLog.deleteMany({}),
     DailySummary.deleteMany({}),
     AgentProposal.deleteMany({}),
+    ImportJob.deleteMany({}),
   ]);
   await Promise.all([
     Pharmacy.syncIndexes(),
@@ -1201,5 +1203,91 @@ describe('A4-A5: Kaaliye Somali Chat with Mocked Gemini', () => {
     assert.equal(lines.length, 5);
     assert.equal(lines[4], 'Line 5');
     setGeminiFetch(null);
+  });
+});
+
+describe('B8: Excel Import (daawooyin-template.xlsx, sheet "Daawooyin")', () => {
+  const writeXlsxFile = require('write-excel-file/node').default;
+  const { TEMPLATE_HEADERS, SHEET_NAME } = require('../src/excel');
+
+  it('downloads daawooyin-template.xlsx containing sheet Daawooyin', async () => {
+    const res = await fetch(`${baseUrl}/api/imports/template`, {
+      headers: { Authorization: `Bearer ${ownerAToken}` },
+    });
+    assert.equal(res.status, 200);
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.ok(buf.length > 500);
+    const { readSheet } = require('read-excel-file/node');
+    const rows = await readSheet(buf, SHEET_NAME);
+    assert.deepEqual(rows[0], TEMPLATE_HEADERS);
+  });
+
+  it('rejects workbook missing sheet "Daawooyin"', async () => {
+    const wb = await writeXlsxFile([{
+      sheet: 'WrongSheet',
+      data: [[{ value: 'Hello' }]],
+    }]);
+    const buf = await wb.toBuffer();
+    const form = new FormData();
+    form.append('file', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'bad.xlsx');
+    const res = await api('/api/imports/excel/preview', { method: 'POST', token: ownerAToken, body: form });
+    assert.equal(res.status, 400);
+    assert.equal(res.data.error, 'SHEET_NOT_FOUND');
+  });
+
+  it('previews, validates, reports duplicates, handles YYYY-MM last day, and saves only on confirm', async () => {
+    const beforeCount = await Batch.countDocuments({ pharmacyId: pharmA.id });
+    const wb = await writeXlsxFile([{
+      sheet: 'Daawooyin',
+      data: [
+        TEMPLATE_HEADERS.map(h => ({ value: h })),
+        // Valid with YYYY-MM (must resolve to last day 2027-02-28)
+        [{ value: 'Ciprofloxacin' }, { value: '500mg' }, { value: 'Kiniini (Tablet)' }, { value: 'CIP-1' }, { value: 25 }, { value: '2027-02' }, { value: 'SomMed' }, { value: 1.2 }],
+        // Duplicate of row 2 inside the SAME Excel file
+        [{ value: 'Ciprofloxacin' }, { value: '500mg' }, { value: 'Kiniini (Tablet)' }, { value: 'CIP-1' }, { value: 5 }, { value: '2027-02' }, { value: 'SomMed' }, { value: 1.2 }],
+        // Duplicate of existing DB batch (AMX-01 from B3 test, strength '')
+        [{ value: 'Amoxicillin 500mg' }, { value: '' }, { value: 'Kabsul (Capsule)' }, { value: 'AMX-01' }, { value: 10 }, { value: '2027-02' }, { value: '' }, { value: 1.5 }],
+        // Valid with Excel Date cell
+        [{ value: 'Omeprazole' }, { value: '20mg' }, { value: 'Kabsul (Capsule)' }, { value: 'OMP-9' }, { value: 12 }, { value: new Date(Date.UTC(2027, 5, 15)), format: 'yyyy-mm-dd' }, { value: '' }, { value: '' }],
+        // Invalid (missing expiry + negative qty)
+        [{ value: 'BrokenDrug' }, { value: '' }, { value: 'Tablet' }, { value: 'BRK-1' }, { value: -2 }, { value: '' }, { value: '' }, { value: '' }],
+      ],
+    }]);
+    const buf = await wb.toBuffer();
+
+    const form = new FormData();
+    form.append('file', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'daawooyin.xlsx');
+    const prev = await api('/api/imports/excel/preview', { method: 'POST', token: ownerAToken, body: form });
+    assert.equal(prev.status, 201);
+    assert.deepEqual(prev.data.summary, { total: 5, valid: 2, duplicates: 2, invalid: 1 });
+    assert.equal(prev.data.rows[0].resolvedExpiryDate, '2027-02-28');
+    assert.equal(prev.data.rows[3].resolvedExpiryDate, '2027-06-15');
+    assert.equal(prev.data.rows[1].status, 'duplicate');
+    assert.equal(prev.data.rows[2].status, 'duplicate');
+    assert.equal(prev.data.rows[4].status, 'invalid');
+
+    // Preview must NOT write to DB!
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
+
+    // Confirm without confirm: true rejected
+    const noConf = await api(`/api/imports/${prev.data.importId}/confirm`, {
+      method: 'POST',
+      token: ownerAToken,
+      body: {},
+    });
+    assert.equal(noConf.status, 400);
+
+    // Confirm -> inserts 2 valid, reports 2 duplicates, skips 1 invalid
+    const conf = await api(`/api/imports/${prev.data.importId}/confirm`, {
+      method: 'POST',
+      token: ownerAToken,
+      body: { confirm: true },
+    });
+    assert.equal(conf.status, 200);
+    assert.equal(conf.data.inserted, 2);
+    assert.equal(conf.data.skippedDuplicates, 2);
+    assert.equal(conf.data.skippedInvalid, 1);
+    assert.equal(conf.data.duplicateRows.length, 2);
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount + 2);
   });
 });

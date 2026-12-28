@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Camera, Save, CheckCircle2 } from 'lucide-react';
-import { apiRequest } from '../api';
+import { Camera, Save, CheckCircle2, FileSpreadsheet, Upload, Download, XCircle } from 'lucide-react';
+import { apiRequest, downloadFile } from '../api';
 import { SO } from '../so';
 
 // Client-side preview only; authoritative calculation always runs on the server (server/expiry.js).
@@ -31,6 +31,12 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+
+  // Excel import state (B8)
+  const [excelBusy, setExcelBusy] = useState(false);
+  const [excelPreview, setExcelPreview] = useState(null);
+  const [excelMsg, setExcelMsg] = useState('');
+  const [excelErr, setExcelErr] = useState('');
 
   const resolvedPreview = previewExpiry(expiryDate);
   const isCustomCategory = categorySelect === 'Kale';
@@ -110,6 +116,78 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       else setError(err.message || SO.genericError);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleDownloadTemplate() {
+    setExcelErr('');
+    try {
+      await downloadFile('/imports/template', 'daawooyin-template.xlsx');
+    } catch {
+      setExcelErr(SO.addBatch.excel.failed);
+    }
+  }
+
+  async function handleExcelFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setExcelErr('');
+    setExcelMsg('');
+    setExcelPreview(null);
+    setExcelBusy(true);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await apiRequest('/imports/excel/preview', { method: 'POST', body: form, isFormData: true });
+      setExcelPreview(res);
+    } catch (err) {
+      if (err.code === 'SHEET_NOT_FOUND') setExcelErr(SO.addBatch.excel.sheetError);
+      else setExcelErr(err.message || SO.addBatch.excel.failed);
+    } finally {
+      setExcelBusy(false);
+    }
+  }
+
+  async function handleConfirmExcel() {
+    if (!excelPreview) return;
+    setExcelErr('');
+    setExcelBusy(true);
+    try {
+      const res = await apiRequest(`/imports/${excelPreview.importId}/confirm`, {
+        method: 'POST',
+        body: { confirm: true },
+      });
+      const dupText = (res.duplicateRows || [])
+        .map(d => `#${d.rowNumber} ${d.medicineName} (${d.batchNo})`)
+        .join(', ');
+      setExcelMsg(
+        `${SO.addBatch.excel.doneSummary} ${res.inserted} ${SO.addBatch.excel.insertedLabel}, ` +
+        `${res.skippedDuplicates} ${SO.addBatch.excel.skippedDupLabel}, ` +
+        `${res.skippedInvalid} ${SO.addBatch.excel.skippedInvLabel}` +
+        (dupText ? ` — ${dupText}` : '')
+      );
+      setExcelPreview(null);
+      if (onSaved) onSaved();
+    } catch (err) {
+      setExcelErr(err.message || SO.addBatch.excel.failed);
+    } finally {
+      setExcelBusy(false);
+    }
+  }
+
+  async function handleCancelExcel() {
+    if (!excelPreview) return;
+    setExcelErr('');
+    setExcelBusy(true);
+    try {
+      await apiRequest(`/imports/${excelPreview.importId}/cancel`, { method: 'POST' });
+      setExcelPreview(null);
+      setExcelMsg(SO.addBatch.excel.cancelled);
+    } catch (err) {
+      setExcelErr(err.message || SO.addBatch.excel.failed);
+    } finally {
+      setExcelBusy(false);
     }
   }
 
@@ -308,6 +386,101 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           <span>{saving ? SO.saving : SO.addBatch.submit}</span>
         </button>
       </form>
+
+      {/* B8 Excel Import */}
+      <div className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
+        <div>
+          <h3 className="font-bold text-base flex items-center gap-2">
+            <FileSpreadsheet className="h-5 w-5 text-primary" aria-hidden="true" />
+            <span>{SO.addBatch.excel.title}</span>
+          </h3>
+          <p className="text-xs text-muted mt-0.5">{SO.addBatch.excel.subtitle}</p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadTemplate}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            <span>{SO.addBatch.excel.downloadTemplate}</span>
+          </button>
+
+          <label className={`inline-flex items-center gap-1.5 rounded-xl bg-slate-800 text-white px-3.5 py-2 text-sm font-semibold cursor-pointer ${disabled || excelBusy ? 'opacity-50 pointer-events-none' : ''}`}>
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            <span>{excelBusy ? SO.addBatch.excel.uploading : SO.addBatch.excel.uploadButton}</span>
+            <input
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              className="sr-only"
+              disabled={disabled || excelBusy}
+              onChange={handleExcelFile}
+            />
+          </label>
+        </div>
+
+        {excelErr && <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 p-2.5 text-sm">{excelErr}</div>}
+        {excelMsg && <div role="status" className="rounded-lg bg-green-50 border border-green-200 text-green-900 p-2.5 text-sm">{excelMsg}</div>}
+
+        {excelPreview && (
+          <div className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-3 text-sm">
+            <div className="flex flex-wrap gap-3 text-xs font-semibold">
+              <span>{SO.addBatch.excel.totalLabel}: {excelPreview.summary.total}</span>
+              <span className="text-normal">{SO.addBatch.excel.validLabel}: {excelPreview.summary.valid}</span>
+              <span className="text-urgent">{SO.addBatch.excel.duplicateLabel}: {excelPreview.summary.duplicates}</span>
+              <span className="text-expired">{SO.addBatch.excel.invalidLabel}: {excelPreview.summary.invalid}</span>
+            </div>
+
+            <div className="max-h-60 overflow-y-auto space-y-1.5">
+              {excelPreview.rows.map(r => (
+                <div
+                  key={r.rowNumber}
+                  className={`rounded-lg px-2.5 py-2 text-xs border ${
+                    r.status === 'valid'
+                      ? 'bg-white border-green-200'
+                      : r.status === 'duplicate'
+                        ? 'bg-orange-50 border-orange-200'
+                        : 'bg-red-50 border-red-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <strong>{SO.addBatch.excel.rowLabel} {r.rowNumber}: {r.medicineName || '—'} ({r.batchNo || '—'})</strong>
+                    <span className="font-bold">
+                      {r.status === 'valid' ? SO.addBatch.excel.statusValid : r.status === 'duplicate' ? SO.addBatch.excel.statusDuplicate : SO.addBatch.excel.statusInvalid}
+                    </span>
+                  </div>
+                  <div className="text-muted">
+                    {r.quantity != null ? r.quantity : '—'} · {r.resolvedExpiryDate || r.expiryDate || '—'}
+                    {r.error ? ` · ${r.error}` : ''}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={disabled || excelBusy || excelPreview.summary.valid === 0}
+                onClick={handleConfirmExcel}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-primary text-white font-bold px-4 py-2 text-sm disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                <span>{SO.addBatch.excel.confirmButton}</span>
+              </button>
+              <button
+                type="button"
+                disabled={disabled || excelBusy}
+                onClick={handleCancelExcel}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white font-semibold px-4 py-2 text-sm disabled:opacity-50"
+              >
+                <XCircle className="h-4 w-4" aria-hidden="true" />
+                <span>{SO.addBatch.excel.cancelButton}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

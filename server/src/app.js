@@ -16,6 +16,7 @@ const {
   ErrorLog,
   DailySummary,
   AgentProposal,
+  ImportJob,
 } = require('../models');
 const { parseExpiry, mogadishuDateKey, formatUtcDate } = require('../expiry');
 const { getConfig, isEmailConfigured, isGeminiConfigured } = require('./config');
@@ -30,6 +31,7 @@ const {
 const { errorHandler } = require('./errors');
 const { runExpiryJob, checkJobWarning } = require('./jobs');
 const { generateSomaliSummary, scanMedicineImage, runAgentChatTurn, sanitizeDataText } = require('./gemini');
+const { buildTemplateWorkbook, parseExcelForPreview } = require('./excel');
 const {
   enrichBatch,
   getEnrichedBatches,
@@ -50,6 +52,20 @@ const upload = multer({
     const allowed = ['image/jpeg', 'image/png', 'image/webp'];
     if (allowed.includes(file.mimetype)) return cb(null, true);
     return cb(new Error('INVALID_FILE_TYPE'));
+  },
+});
+
+const excelUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const name = String(file.originalname || '').toLowerCase();
+    const allowedMime = [
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/octet-stream',
+    ];
+    if (name.endsWith('.xlsx') || allowedMime.includes(file.mimetype)) return cb(null, true);
+    return cb(new Error('INVALID_EXCEL_TYPE'));
   },
 });
 
@@ -1605,6 +1621,152 @@ function createApp() {
         return next(innerErr);
       }
     });
+  });
+
+  // Excel import (B8) — preview first, confirm explicitly, report duplicates, scoped by pharmacyId.
+  app.get('/api/imports/template', requireAuth, requireRole('owner', 'employee'), async (_req, res, next) => {
+    try {
+      const wb = await buildTemplateWorkbook();
+      const buffer = await wb.toBuffer();
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', 'attachment; filename="daawooyin-template.xlsx"');
+      return res.send(buffer);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/imports/excel/preview', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, (req, res, next) => {
+    excelUpload.single('file')(req, res, async err => {
+      if (err) {
+        if (err.message === 'INVALID_EXCEL_TYPE') {
+          return res.status(400).json({ error: 'INVALID_FILE_TYPE', message: 'Only .xlsx Excel files are allowed' });
+        }
+        return next(err);
+      }
+      try {
+        if (!req.file) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Excel (.xlsx) file is required' });
+        }
+        const parsed = await parseExcelForPreview({
+          buffer: req.file.buffer,
+          pharmacyId: req.user.pharmacyId,
+        });
+        if (!parsed.ok) {
+          return res.status(parsed.status).json({ error: parsed.error, message: parsed.message });
+        }
+        const job = await ImportJob.create({
+          pharmacyId: req.user.pharmacyId,
+          createdBy: req.user.id,
+          filename: String(req.file.originalname || 'import.xlsx').slice(0, 120),
+          status: 'pending',
+          rows: parsed.rows,
+          summary: parsed.summary,
+        });
+        return res.status(201).json({
+          importId: String(job._id),
+          filename: job.filename,
+          status: job.status,
+          summary: job.summary,
+          rows: job.rows,
+        });
+      } catch (innerErr) {
+        return next(innerErr);
+      }
+    });
+  });
+
+  app.post('/api/imports/:id/confirm', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      if (req.body?.confirm !== true) {
+        return res.status(400).json({
+          error: 'CONFIRMATION_REQUIRED',
+          message: 'Explicit human confirmation (confirm: true) is required',
+        });
+      }
+      const job = await ImportJob.findOne({ _id: req.params.id, pharmacyId: req.user.pharmacyId });
+      if (!job) return res.status(404).json({ error: 'NOT_FOUND', message: 'Import preview not found' });
+      if (job.status !== 'pending') {
+        return res.status(409).json({ error: 'ALREADY_RESOLVED', message: 'Import job is already resolved' });
+      }
+
+      let inserted = 0;
+      const duplicateRows = [];
+      const failedRows = [];
+      let skippedInvalid = 0;
+
+      for (const row of job.rows || []) {
+        if (row.status === 'duplicate') {
+          duplicateRows.push({
+            rowNumber: row.rowNumber,
+            medicineName: row.medicineName,
+            batchNo: row.batchNo,
+            reason: row.error || 'Duplicate',
+          });
+          continue;
+        }
+        if (row.status !== 'valid') {
+          skippedInvalid += 1;
+          continue;
+        }
+
+        try {
+          const created = await createBatchRecord({
+            pharmacyId: req.user.pharmacyId,
+            pharmacy: req.pharmacy,
+            userId: req.user.id,
+            input: row,
+            source: 'user',
+            logAction: true,
+          });
+          if (created.ok) inserted += 1;
+          else failedRows.push({ rowNumber: row.rowNumber, error: created.message });
+        } catch (err) {
+          if (err && err.code === 11000) {
+            duplicateRows.push({
+              rowNumber: row.rowNumber,
+              medicineName: row.medicineName,
+              batchNo: row.batchNo,
+              reason: 'Already exists in pharmacy',
+            });
+          } else {
+            failedRows.push({ rowNumber: row.rowNumber, error: err?.message || 'Insert failed' });
+          }
+        }
+      }
+
+      const result = {
+        inserted,
+        skippedDuplicates: duplicateRows.length,
+        skippedInvalid,
+        failed: failedRows.length,
+        duplicateRows,
+        failedRows,
+      };
+      job.status = 'confirmed';
+      job.result = result;
+      job.resolvedBy = req.user.id;
+      job.resolvedAt = new Date();
+      await job.save();
+
+      return res.json({ ok: true, importId: String(job._id), ...result });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/imports/:id/cancel', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const job = await ImportJob.findOneAndUpdate(
+        { _id: req.params.id, pharmacyId: req.user.pharmacyId, status: 'pending' },
+        { $set: { status: 'cancelled', resolvedBy: req.user.id, resolvedAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      if (!job) return res.status(404).json({ error: 'NOT_FOUND', message: 'Pending import preview not found' });
+      return res.json({ ok: true, id: String(job._id), status: 'cancelled' });
+    } catch (err) {
+      return next(err);
+    }
   });
 
   app.use('/api', (_req, res) => {
