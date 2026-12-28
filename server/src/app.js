@@ -157,12 +157,17 @@ function createApp() {
         return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Email and password are required' });
       }
 
-      const user = await User.findOne({ email }).select('+passwordHash').lean();
+      let user = await User.findOne({ email }).select('+passwordHash').lean();
       if (!user || !verifyPassword(password, user.passwordHash)) {
         return res.status(401).json({ error: 'INVALID_CREDENTIALS', message: 'Invalid email or password' });
       }
       if (user.active === false) {
         return res.status(403).json({ error: 'ACCOUNT_DISABLED', message: 'Account is disabled' });
+      }
+
+      if (user.role === 'owner' && (!Array.isArray(user.pharmacyIds) || !user.pharmacyIds.length)) {
+        await User.updateOne({ _id: user._id }, { $set: { pharmacyIds: [user.pharmacyId], accountPharmacyId: user.pharmacyId } });
+        user = { ...user, pharmacyIds: [user.pharmacyId], accountPharmacyId: user.pharmacyId };
       }
 
       let pharmacy = null;
@@ -172,6 +177,16 @@ function createApp() {
           return res.status(403).json({ error: 'PHARMACY_DISABLED', message: 'Pharmacy is inactive' });
         }
       }
+
+      const allowedPharmacyIds = user.role === 'owner' && Array.isArray(user.pharmacyIds) && user.pharmacyIds.length
+        ? user.pharmacyIds.map(String)
+        : (user.pharmacyId ? [String(user.pharmacyId)] : []);
+      const loginBranchIds = user.role === 'owner' && pharmacy?.subscriptionPlan !== 'pro'
+        ? [String(user.pharmacyId)]
+        : allowedPharmacyIds;
+      const branches = user.role === 'owner' && pharmacy
+        ? await Pharmacy.find({ _id: { $in: loginBranchIds } }).select('_id name city subscriptionStatus').sort({ name: 1 }).lean()
+        : [];
 
       const token = signToken(user);
       return res.json({
@@ -188,9 +203,18 @@ function createApp() {
           name: pharmacy.name,
           city: pharmacy.city,
           subscriptionStatus: pharmacy.subscriptionStatus,
+          subscriptionPlan: pharmacy.subscriptionPlan || 'basic',
+          branchLimit: pharmacy.branchLimit || 1,
+          monthlyPriceUsd: pharmacy.monthlyPriceUsd || 0,
           thresholds: pharmacy.thresholds,
           alertEmail: pharmacy.alertEmail || '',
         } : null,
+        branches: branches.map(branch => ({
+          id: String(branch._id),
+          name: branch.name,
+          city: branch.city,
+          subscriptionStatus: branch.subscriptionStatus || 'active',
+        })),
       });
     } catch (err) {
       return next(err);
@@ -205,9 +229,18 @@ function createApp() {
         name: req.pharmacy.name,
         city: req.pharmacy.city,
         subscriptionStatus: req.pharmacy.subscriptionStatus,
+        accountSubscriptionStatus: req.accountPharmacy?.subscriptionStatus || req.pharmacy.subscriptionStatus,
+        subscriptionPlan: req.accountPharmacy?.subscriptionPlan || 'basic',
+        branchLimit: req.accountPharmacy?.branchLimit || 1,
+        monthlyPriceUsd: req.accountPharmacy?.monthlyPriceUsd || 0,
         thresholds: req.pharmacy.thresholds,
         alertEmail: req.pharmacy.alertEmail || '',
       } : null,
+      branches: req.user.role === 'owner'
+        ? await Pharmacy.find({ _id: { $in: req.accountPharmacy?.subscriptionPlan === 'pro' ? req.user.pharmacyIds : [req.accountPharmacy?._id] } }).select('_id name city subscriptionStatus').sort({ name: 1 }).lean().then(items => items.map(branch => ({
+          id: String(branch._id), name: branch.name, city: branch.city, subscriptionStatus: branch.subscriptionStatus || 'active',
+        })))
+        : [],
       integrations: {
         emailConfigured: isEmailConfigured(getConfig()),
         geminiConfigured: isLlmConfigured(getConfig()),
@@ -215,6 +248,105 @@ function createApp() {
         llmProvider: getConfig().llmProvider,
       },
     });
+  });
+
+  // S6: Pro multi-branch workspace. Branch membership is carried by the signed owner token.
+  app.get('/api/branches', requireAuth, requireRole('owner'), async (req, res, next) => {
+    try {
+      const account = req.accountPharmacy;
+      const branchScope = account.subscriptionPlan === 'pro' ? req.user.pharmacyIds : [account._id];
+      const branches = await Pharmacy.find({ _id: { $in: branchScope } })
+        .select('_id name city subscriptionStatus')
+        .sort({ name: 1 })
+        .lean();
+      const items = await Promise.all(branches.map(async branch => {
+        const batches = await getEnrichedBatches(branch._id, branch);
+        const active = batches.filter(item => item.status === 'active' && item.quantity > 0);
+        const atRisk = active.filter(item => item.bucket !== 'normal');
+        return {
+          id: String(branch._id),
+          name: branch.name,
+          city: branch.city,
+          activeBatchCount: active.length,
+          availableQuantity: active.filter(item => item.days >= 0).reduce((sum, item) => sum + item.quantity, 0),
+          expiredQuantity: active.filter(item => item.days < 0).reduce((sum, item) => sum + item.quantity, 0),
+          valueAtRisk: Number(atRisk.reduce((sum, item) => sum + item.quantity * (item.purchasePrice || 0), 0).toFixed(2)),
+          expiringBatchCount: active.filter(item => item.days >= 0 && item.days <= 90).length,
+        };
+      }));
+      return res.json({
+        plan: account.subscriptionPlan || 'basic',
+        branchLimit: account.branchLimit || 1,
+        monthlyPriceUsd: account.monthlyPriceUsd || 0,
+        canAddBranch: account.subscriptionPlan === 'pro' && branches.length < (account.branchLimit || 1),
+        items,
+        totals: items.reduce((totals, item) => ({
+          branches: totals.branches + 1,
+          activeBatchCount: totals.activeBatchCount + item.activeBatchCount,
+          availableQuantity: totals.availableQuantity + item.availableQuantity,
+          expiredQuantity: totals.expiredQuantity + item.expiredQuantity,
+          valueAtRisk: Number((totals.valueAtRisk + item.valueAtRisk).toFixed(2)),
+          expiringBatchCount: totals.expiringBatchCount + item.expiringBatchCount,
+        }), { branches: 0, activeBatchCount: 0, availableQuantity: 0, expiredQuantity: 0, valueAtRisk: 0, expiringBatchCount: 0 }),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/branches', requireAuth, requireRole('owner'), requireWritableSubscription, async (req, res, next) => {
+    let createdBranch = null;
+    try {
+      const account = req.accountPharmacy;
+      const name = String(req.body?.name || '').trim();
+      const city = String(req.body?.city || '').trim();
+      const alertEmail = String(req.body?.alertEmail || '').trim().toLowerCase();
+      if (!name || name.length > 120 || !city || city.length > 120 || (alertEmail && !isValidEmail(alertEmail))) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'A valid branch name, city, and optional alert email are required' });
+      }
+      if (account.subscriptionPlan !== 'pro') {
+        return res.status(403).json({ error: 'PRO_REQUIRED', message: 'The Pro plan is required to add branches' });
+      }
+      if (req.user.pharmacyIds.length >= (account.branchLimit || 1)) {
+        return res.status(409).json({ error: 'BRANCH_LIMIT_REACHED', message: 'The configured branch limit has been reached' });
+      }
+      createdBranch = await Pharmacy.create({
+        name,
+        city,
+        alertEmail,
+        thresholds: account.thresholds,
+        active: true,
+        subscriptionStatus: 'active',
+        accountPharmacyId: account._id,
+      });
+      const ownerBeforeUpdate = await User.findById(req.user.id);
+      if (ownerBeforeUpdate && (!Array.isArray(ownerBeforeUpdate.pharmacyIds) || ownerBeforeUpdate.pharmacyIds.length === 0)) {
+        ownerBeforeUpdate.pharmacyIds = [account._id];
+        ownerBeforeUpdate.accountPharmacyId = account._id;
+        await ownerBeforeUpdate.save();
+      }
+      const updateResult = await User.updateOne(
+        {
+          _id: req.user.id,
+          role: 'owner',
+          pharmacyId: account._id,
+          $expr: { $lt: [{ $size: { $ifNull: ['$pharmacyIds', []] } }, account.branchLimit || 1] },
+        },
+        { $addToSet: { pharmacyIds: createdBranch._id } }
+      );
+      if (updateResult.modifiedCount !== 1) {
+        await Pharmacy.deleteOne({ _id: createdBranch._id, accountPharmacyId: account._id });
+        return res.status(409).json({ error: 'BRANCH_LIMIT_REACHED', message: 'The configured branch limit has been reached' });
+      }
+      const owner = await User.findById(req.user.id).lean();
+      return res.status(201).json({
+        token: signToken(owner),
+        item: { id: String(createdBranch._id), name: createdBranch.name, city: createdBranch.city, subscriptionStatus: createdBranch.subscriptionStatus },
+      });
+    } catch (err) {
+      if (createdBranch) await Pharmacy.deleteOne({ _id: createdBranch._id, accountPharmacyId: req.accountPharmacy?._id });
+      return next(err);
+    }
   });
 
   app.post('/api/auth/change-password', requireAuth, async (req, res, next) => {
@@ -270,6 +402,7 @@ function createApp() {
       }
       const user = await User.create({
         pharmacyId: req.user.pharmacyId,
+        accountPharmacyId: req.user.accountPharmacyId,
         name,
         email,
         passwordHash: hashPassword(password),
@@ -413,6 +546,10 @@ function createApp() {
           thresholds: p.thresholds,
           active: p.active !== false,
           subscriptionStatus: p.subscriptionStatus || 'active',
+          subscriptionPlan: p.subscriptionPlan || 'basic',
+          branchLimit: p.branchLimit || 1,
+          monthlyPriceUsd: p.monthlyPriceUsd || 0,
+          accountPharmacyId: p.accountPharmacyId ? String(p.accountPharmacyId) : String(p._id),
           createdAt: p.createdAt,
         })),
       });
@@ -459,6 +596,8 @@ function createApp() {
         active: true,
         subscriptionStatus,
       });
+      pharmacy.accountPharmacyId = pharmacy._id;
+      await pharmacy.save();
 
       let owner;
       try {
@@ -469,6 +608,8 @@ function createApp() {
           passwordHash: hashPassword(ownerPassword),
           role: 'owner',
           active: true,
+          pharmacyIds: [pharmacy._id],
+          accountPharmacyId: pharmacy._id,
         });
       } catch (err) {
         await Pharmacy.deleteOne({ _id: pharmacy._id });
@@ -484,6 +625,9 @@ function createApp() {
           thresholds: pharmacy.thresholds,
           active: pharmacy.active,
           subscriptionStatus: pharmacy.subscriptionStatus,
+          subscriptionPlan: pharmacy.subscriptionPlan || 'basic',
+          branchLimit: pharmacy.branchLimit || 1,
+          monthlyPriceUsd: pharmacy.monthlyPriceUsd || 0,
         },
         owner: {
           id: String(owner._id),
@@ -506,6 +650,25 @@ function createApp() {
       if (req.body?.subscriptionStatus === 'active' || req.body?.subscriptionStatus === 'unpaid') {
         update.subscriptionStatus = req.body.subscriptionStatus;
       }
+      if (req.body?.subscriptionPlan === 'basic' || req.body?.subscriptionPlan === 'pro') {
+        update.subscriptionPlan = req.body.subscriptionPlan;
+      }
+      if (req.body?.branchLimit !== undefined) {
+        const branchLimit = Number(req.body.branchLimit);
+        if (!Number.isInteger(branchLimit) || branchLimit < 1 || branchLimit > 50) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Branch limit must be an integer from 1 to 50' });
+        }
+        update.branchLimit = branchLimit;
+      }
+      if (req.body?.monthlyPriceUsd !== undefined) {
+        const price = Number(req.body.monthlyPriceUsd);
+        if (!Number.isFinite(price) || price < 0 || price > 100000) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Monthly price must be from 0 to 100000 USD' });
+        }
+        update.monthlyPriceUsd = Number(price.toFixed(2));
+      }
+      if (update.subscriptionPlan === 'basic') update.branchLimit = 1;
+      if (update.subscriptionPlan === 'pro' && update.branchLimit === undefined) update.branchLimit = 2;
       if (typeof req.body?.alertEmail === 'string') {
         const em = req.body.alertEmail.trim().toLowerCase();
         if (em && !isValidEmail(em)) {
@@ -532,6 +695,10 @@ function createApp() {
           thresholds: pharmacy.thresholds,
           active: pharmacy.active !== false,
           subscriptionStatus: pharmacy.subscriptionStatus || 'active',
+          subscriptionPlan: pharmacy.subscriptionPlan || 'basic',
+          branchLimit: pharmacy.branchLimit || 1,
+          monthlyPriceUsd: pharmacy.monthlyPriceUsd || 0,
+          accountPharmacyId: pharmacy.accountPharmacyId ? String(pharmacy.accountPharmacyId) : String(pharmacy._id),
         },
       });
     } catch (err) {

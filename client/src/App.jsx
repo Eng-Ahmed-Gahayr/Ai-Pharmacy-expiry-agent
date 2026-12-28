@@ -9,8 +9,9 @@ import {
   Users,
   LogOut,
   AlertTriangle,
+  Building2,
 } from 'lucide-react';
-import { apiRequest, getToken, setToken } from './api';
+import { apiRequest, getToken, setToken, getActivePharmacyId, setActivePharmacyId } from './api';
 import { SO } from './so';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
@@ -21,11 +22,13 @@ import ReportsPage from './pages/ReportsPage';
 import StaffPage from './pages/StaffPage';
 import AgentPage from './pages/AgentPage';
 import AdminPage from './pages/AdminPage';
+import BranchesPage from './pages/BranchesPage';
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState(null);
   const [pharmacy, setPharmacy] = useState(null);
+  const [branches, setBranches] = useState([]);
   const [integrations, setIntegrations] = useState({ emailConfigured: false, geminiConfigured: false });
   const [page, setPage] = useState('dashboard');
   const [batchInitialLevel, setBatchInitialLevel] = useState('');
@@ -36,33 +39,54 @@ export default function App() {
       setAuthReady(true);
       return;
     }
-    apiRequest('/auth/me')
+    const loadAccount = async () => {
+      try {
+        return await apiRequest('/auth/me');
+      } catch (error) {
+        if (!getActivePharmacyId()) throw error;
+        setActivePharmacyId('');
+        return apiRequest('/auth/me');
+      }
+    };
+    loadAccount()
       .then(data => {
         setUser(data.user);
         setPharmacy(data.pharmacy);
+        setBranches(data.branches || []);
+        if (!getActivePharmacyId() && data.pharmacy?.id) setActivePharmacyId(data.pharmacy.id);
         if (data.integrations) setIntegrations(data.integrations);
       })
       .catch(() => {
         setToken('');
         setUser(null);
         setPharmacy(null);
+          setBranches([]);
+          setActivePharmacyId('');
       })
       .finally(() => setAuthReady(true));
   }, []);
 
   function handleLogin(data) {
+    if (data.pharmacy?.id) setActivePharmacyId(data.pharmacy.id);
     setUser(data.user);
     setPharmacy(data.pharmacy);
+    setBranches(data.branches || []);
     setPage(data.user.role === 'admin' ? 'admin' : 'dashboard');
     apiRequest('/auth/me')
-      .then(me => { if (me.integrations) setIntegrations(me.integrations); })
+      .then(me => {
+        setPharmacy(me.pharmacy);
+        setBranches(me.branches || []);
+        if (me.integrations) setIntegrations(me.integrations);
+      })
       .catch(() => {});
   }
 
   function handleLogout() {
     setToken('');
+    setActivePharmacyId('');
     setUser(null);
     setPharmacy(null);
+    setBranches([]);
     setPage('dashboard');
   }
 
@@ -78,6 +102,27 @@ export default function App() {
     setRefreshKey(k => k + 1);
   }
 
+  async function refreshAuthContext() {
+    const data = await apiRequest('/auth/me');
+    setUser(data.user);
+    setPharmacy(data.pharmacy);
+    setBranches(data.branches || []);
+    bumpRefresh();
+  }
+
+  async function switchBranch(branchId) {
+    setActivePharmacyId(branchId);
+    try {
+      const data = await apiRequest('/auth/me');
+      setPharmacy(data.pharmacy);
+      setBranches(data.branches || []);
+      setPage('dashboard');
+      bumpRefresh();
+    } catch {
+      setActivePharmacyId(pharmacy?.id || '');
+    }
+  }
+
   if (!authReady) {
     return <div className="min-h-screen bg-canvas flex items-center justify-center text-muted">{SO.loading}</div>;
   }
@@ -87,7 +132,7 @@ export default function App() {
   }
 
   const isAdmin = user.role === 'admin';
-  const isUnpaid = !isAdmin && pharmacy?.subscriptionStatus === 'unpaid';
+  const isUnpaid = !isAdmin && (pharmacy?.accountSubscriptionStatus || pharmacy?.subscriptionStatus) === 'unpaid';
 
   const navItems = isAdmin
     ? []
@@ -99,6 +144,7 @@ export default function App() {
       { id: 'reports', label: SO.nav.reports, Icon: FileBarChart2 },
       { id: 'agent', label: SO.nav.agent, Icon: Sparkles },
       ...(user.role === 'owner' ? [{ id: 'staff', label: SO.nav.staff, Icon: Users }] : []),
+      ...(user.role === 'owner' ? [{ id: 'branches', label: SO.nav.branches, Icon: Building2 }] : []),
     ];
 
   const isAgentPage = !isAdmin && page === 'agent';
@@ -113,6 +159,19 @@ export default function App() {
               {isAdmin ? SO.admin.title : (pharmacy?.name || '')} · {user.name}
             </p>
           </div>
+          {user.role === 'owner' && branches.length > 1 && (
+            <label className="sr-only" htmlFor="active-pharmacy">{SO.branches.switch}</label>
+          )}
+          {user.role === 'owner' && branches.length > 1 && (
+            <select
+              id="active-pharmacy"
+              value={pharmacy?.id || ''}
+              onChange={event => switchBranch(event.target.value)}
+              className="max-w-[35vw] rounded-lg border border-white/40 bg-white/10 px-2 py-2 text-xs font-semibold text-white"
+            >
+              {branches.map(branch => <option className="text-ink" key={branch.id} value={branch.id}>{branch.name}</option>)}
+            </select>
+          )}
           <button
             onClick={handleLogout}
             className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1.5 text-sm font-semibold min-h-[38px]"
@@ -178,6 +237,7 @@ export default function App() {
             {page === 'reports' && <ReportsPage />}
             {page === 'agent' && <AgentPage disabled={isUnpaid} onChanged={bumpRefresh} />}
             {page === 'staff' && user.role === 'owner' && <StaffPage disabled={isUnpaid} />}
+            {page === 'branches' && user.role === 'owner' && <BranchesPage disabled={isUnpaid} onCreated={refreshAuthContext} />}
           </>
         )}
       </main>

@@ -12,6 +12,7 @@ export default function AdminPage() {
   const [barcodeCatalogue, setBarcodeCatalogue] = useState([]);
   const [barcodeCatalogueDraft, setBarcodeCatalogueDraft] = useState(null);
   const [barcodeCatalogueSaving, setBarcodeCatalogueSaving] = useState(false);
+  const [planDrafts, setPlanDrafts] = useState({});
   const [jobWarning, setJobWarning] = useState(null);
 
   const [name, setName] = useState('');
@@ -78,6 +79,35 @@ export default function AdminPage() {
         method: 'PATCH',
         body: { subscriptionStatus: next },
       });
+      await load();
+    } catch (err) {
+      setError(err.message || SO.genericError);
+    }
+  }
+
+  function planDraft(p) {
+    return planDrafts[p.id] || {
+      subscriptionPlan: p.subscriptionPlan || 'basic',
+      branchLimit: p.branchLimit || 1,
+      monthlyPriceUsd: p.monthlyPriceUsd || 0,
+    };
+  }
+
+  async function savePlan(event, p) {
+    event.preventDefault();
+    setError('');
+    setMsg('');
+    const draft = planDraft(p);
+    try {
+      await apiRequest(`/admin/pharmacies/${p.id}`, {
+        method: 'PATCH',
+        body: {
+          subscriptionPlan: draft.subscriptionPlan,
+          branchLimit: draft.subscriptionPlan === 'pro' ? Number(draft.branchLimit) : 1,
+          monthlyPriceUsd: Number(draft.monthlyPriceUsd),
+        },
+      });
+      setMsg(SO.admin.planSaved);
       await load();
     } catch (err) {
       setError(err.message || SO.genericError);
@@ -176,13 +206,41 @@ export default function AdminPage() {
                   <div className="text-xs text-muted">{p.alertEmail || '—'}</div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${p.subscriptionStatus === 'unpaid' ? 'bg-expired text-white' : 'bg-normal text-white'}`}>
-                    {p.subscriptionStatus === 'unpaid' ? SO.admin.subUnpaid : SO.admin.subActive}
-                  </span>
-                  <button onClick={() => toggleSubscription(p)} className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-semibold">
-                    {p.subscriptionStatus === 'unpaid' ? SO.admin.setActive : SO.admin.setUnpaid}
-                  </button>
+                  {(!p.accountPharmacyId || p.accountPharmacyId === p.id) ? (
+                    <>
+                      <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${p.subscriptionStatus === 'unpaid' ? 'bg-expired text-white' : 'bg-normal text-white'}`}>
+                        {p.subscriptionStatus === 'unpaid' ? SO.admin.subUnpaid : SO.admin.subActive}
+                      </span>
+                      <button onClick={() => toggleSubscription(p)} className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-semibold">
+                        {p.subscriptionStatus === 'unpaid' ? SO.admin.setActive : SO.admin.setUnpaid}
+                      </button>
+                    </>
+                  ) : <span className="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-bold text-blue-900">{SO.admin.branchInAccount}</span>}
                 </div>
+                {(!p.accountPharmacyId || p.accountPharmacyId === p.id) && (
+                  <form onSubmit={event => savePlan(event, p)} className="basis-full mt-2 grid grid-cols-1 sm:grid-cols-4 items-end gap-2 border-t border-slate-100 pt-3">
+                    <label className="text-xs font-semibold">
+                      {SO.admin.plan}
+                      <select
+                        value={planDraft(p).subscriptionPlan}
+                        onChange={event => setPlanDrafts(previous => ({ ...previous, [p.id]: { ...planDraft(p), subscriptionPlan: event.target.value, branchLimit: event.target.value === 'pro' ? Math.max(2, Number(planDraft(p).branchLimit) || 2) : 1 } }))}
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm"
+                      >
+                        <option value="basic">{SO.admin.basicPlan}</option>
+                        <option value="pro">{SO.admin.proPlan}</option>
+                      </select>
+                    </label>
+                    <label className="text-xs font-semibold">
+                      {SO.admin.branchLimit}
+                      <input type="number" min="2" max="50" disabled={planDraft(p).subscriptionPlan !== 'pro'} value={planDraft(p).branchLimit} onChange={event => setPlanDrafts(previous => ({ ...previous, [p.id]: { ...planDraft(p), branchLimit: event.target.value } }))} className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm disabled:bg-slate-100" />
+                    </label>
+                    <label className="text-xs font-semibold">
+                      {SO.admin.monthlyPriceUsd}
+                      <input type="number" min="0" max="100000" step="0.01" value={planDraft(p).monthlyPriceUsd} onChange={event => setPlanDrafts(previous => ({ ...previous, [p.id]: { ...planDraft(p), monthlyPriceUsd: event.target.value } }))} className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                    </label>
+                    <button type="submit" className="rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white">{SO.admin.savePlan}</button>
+                  </form>
+                )}
               </div>
             ))}
           </div>

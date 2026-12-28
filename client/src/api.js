@@ -1,4 +1,5 @@
 const TOKEN_KEY = 'expiry_agent_token';
+const ACTIVE_PHARMACY_KEY = 'expiry_agent_active_pharmacy';
 
 export function getToken() {
   try {
@@ -17,10 +18,25 @@ export function setToken(token) {
   }
 }
 
+export function getActivePharmacyId() {
+  try { return sessionStorage.getItem(ACTIVE_PHARMACY_KEY) || ''; } catch { return ''; }
+}
+
+export function setActivePharmacyId(id) {
+  try {
+    if (id) sessionStorage.setItem(ACTIVE_PHARMACY_KEY, id);
+    else sessionStorage.removeItem(ACTIVE_PHARMACY_KEY);
+  } catch {
+    // Ignore storage errors in restricted browsers.
+  }
+}
+
 export async function apiRequest(path, { method = 'GET', body, isFormData = false } = {}) {
   const headers = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
+  const activePharmacyId = getActivePharmacyId();
+  if (token && activePharmacyId) headers['X-Pharmacy-Id'] = activePharmacyId;
   if (body !== undefined && !isFormData) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(body);

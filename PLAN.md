@@ -58,6 +58,8 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] S3 Barcode intake with pharmacy-only medicine lookup, GS1 DataMatrix batch/expiry, editable draft, and save on `Xaqiiji`
 - [x] S4 Barcode image upload decoded in-browser, with manual-number fallback and camera scanning retained
 - [x] S5 Shared barcode catalogue with pharmacy-first lookup, confirmation-only inserts, and admin corrections
+- [x] S6 Pro multi-branch plan with admin-set branch limit and monthly price, owner branch switching, and aggregated expiry report
+- [ ] S7 Low-stock thresholds and alerts with a Kaaliye restock draft; stock changes only after `Xaqiiji`
 
 ## 4. Testing (also after every task above)
 - [x] T1 API tests: validation, duplicates, dates around midnight

@@ -20,7 +20,7 @@ if (!/test/i.test(TEST_URI)) {
 }
 
 const { createApp } = require('../src/app');
-const { hashPassword } = require('../src/auth');
+const { hashPassword, signToken } = require('../src/auth');
 const { setEmailTransport } = require('../src/email');
 const { setGeminiFetch, setLlmFetch, toAnthropicTools, generateSomaliSummary, explainDailyPriorities, sanitizeDataText } = require('../src/gemini');
 const { runExpiryJob, checkJobWarning } = require('../src/jobs');
@@ -2339,5 +2339,112 @@ describe('Claude (Anthropic API) Provider with Mocks', () => {
     } finally {
       restoreEnv();
     }
+  });
+});
+
+describe('S6: Pro multi-branch accounts and isolation', () => {
+  it('lets Pro owners add branches, switch securely, and see an aggregate expiry summary', async () => {
+    const basicBranchAttempt = await api('/api/branches', {
+      method: 'POST', token: ownerBToken,
+      body: { name: 'Basic extra', city: 'Hargeysa' },
+    });
+    assert.equal(basicBranchAttempt.status, 403);
+    assert.equal(basicBranchAttempt.data.error, 'PRO_REQUIRED');
+
+    const plan = await api(`/api/admin/pharmacies/${pharmA.id}`, {
+      method: 'PATCH', token: adminToken,
+      body: { subscriptionStatus: 'active', subscriptionPlan: 'pro', branchLimit: 2, monthlyPriceUsd: 12.5 },
+    });
+    assert.equal(plan.status, 200);
+    assert.equal(plan.data.item.subscriptionPlan, 'pro');
+    assert.equal(plan.data.item.branchLimit, 2);
+    assert.equal(plan.data.item.monthlyPriceUsd, 12.5);
+
+    const created = await api('/api/branches', {
+      method: 'POST', token: ownerAToken,
+      body: { name: 'Al-Shifa East', city: 'Hargeysa', alertEmail: 'east@alshifa.test' },
+    });
+    assert.equal(created.status, 201);
+    const branchId = created.data.item.id;
+    const proToken = created.data.token;
+    assert.ok(proToken);
+
+    const atLimit = await api('/api/branches', {
+      method: 'POST', token: proToken,
+      body: { name: 'Al-Shifa West', city: 'Hargeysa' },
+    });
+    assert.equal(atLimit.status, 409);
+    assert.equal(atLimit.data.error, 'BRANCH_LIMIT_REACHED');
+
+    const childBatch = await api('/api/batches', {
+      method: 'POST', token: proToken,
+      headers: { 'X-Pharmacy-Id': branchId },
+      body: {
+        medicineName: 'Branch-only Medicine', category: 'Tablet', strength: '250mg',
+        batchNo: 'EAST-EXP-1', quantity: 9, expiryDate: '2024-01-01', purchasePrice: 1.5,
+        pharmacyId: pharmB.id,
+      },
+    });
+    assert.equal(childBatch.status, 201);
+    assert.equal(await Batch.findOne({ pharmacyId: pharmB.id, batchNo: 'EAST-EXP-1' }).lean(), null);
+
+    const childList = await api('/api/batches', {
+      token: proToken, headers: { 'X-Pharmacy-Id': branchId },
+    });
+    assert.equal(childList.status, 200);
+    assert.equal(childList.data.items.some(item => item.batchNo === 'EAST-EXP-1'), true);
+    const primaryList = await api('/api/batches', { token: proToken });
+    assert.equal(primaryList.status, 200);
+    assert.equal(primaryList.data.items.some(item => item.batchNo === 'EAST-EXP-1'), false);
+
+    const workspace = await api('/api/branches', { token: proToken });
+    assert.equal(workspace.status, 200);
+    assert.equal(workspace.data.plan, 'pro');
+    assert.equal(workspace.data.items.length, 2);
+    const childSummary = workspace.data.items.find(item => item.id === branchId);
+    assert.ok(childSummary);
+    assert.equal(childSummary.expiredQuantity, 9);
+    assert.equal(childSummary.valueAtRisk, 13.5);
+    assert.equal(workspace.data.totals.branches, 2);
+
+    const switchView = await api('/api/auth/me', { token: proToken, headers: { 'X-Pharmacy-Id': branchId } });
+    assert.equal(switchView.status, 200);
+    assert.equal(switchView.data.pharmacy.id, branchId);
+    assert.equal(switchView.data.pharmacy.subscriptionPlan, 'pro');
+
+    const staff = await api('/api/staff', {
+      method: 'POST', token: proToken,
+      headers: { 'X-Pharmacy-Id': branchId },
+      body: { name: 'East Employee', email: 'branch-employee@test.local', password: 'BranchPass123!' },
+    });
+    assert.equal(staff.status, 201);
+    const branchEmployee = await User.findOne({ email: 'branch-employee@test.local' }).lean();
+    assert.ok(branchEmployee);
+    const employeeToken = signToken(branchEmployee);
+    const employeeOtherBranch = await api('/api/auth/me', {
+      token: employeeToken,
+      headers: { 'X-Pharmacy-Id': pharmA.id },
+    });
+    assert.equal(employeeOtherBranch.status, 403);
+    const employeeAggregate = await api('/api/branches', { token: employeeToken });
+    assert.equal(employeeAggregate.status, 403);
+
+    const downgrade = await api(`/api/admin/pharmacies/${pharmA.id}`, {
+      method: 'PATCH', token: adminToken,
+      body: { subscriptionPlan: 'basic' },
+    });
+    assert.equal(downgrade.status, 200);
+    const blockedChild = await api('/api/auth/me', { token: proToken, headers: { 'X-Pharmacy-Id': branchId } });
+    assert.equal(blockedChild.status, 403);
+    assert.equal(blockedChild.data.error, 'PRO_REQUIRED');
+  });
+
+  it('rejects an owner branch header outside signed branch membership', async () => {
+    const res = await api('/api/auth/me', {
+      token: ownerAToken,
+      headers: { 'X-Pharmacy-Id': pharmB.id },
+    });
+    assert.equal(res.status, 403);
+    assert.equal(res.data.error, 'FORBIDDEN');
   });
 });

@@ -11,10 +11,16 @@ const pharmacy = new Schema({
   thresholds: { type: [Number], default: [7, 30, 60, 90] },
   active: { type: Boolean, default: true },
   subscriptionStatus: { type: String, enum: ['active', 'unpaid'], default: 'active' },
+  accountPharmacyId: { type: Schema.Types.ObjectId, ref: 'Pharmacy', default: null },
+  subscriptionPlan: { type: String, enum: ['basic', 'pro'], default: 'basic' },
+  branchLimit: { type: Number, min: 1, max: 50, default: 1 },
+  monthlyPriceUsd: { type: Number, min: 0, max: 100000, default: 0 },
 }, opts);
 
 const user = new Schema({
   pharmacyId: { ...ref('Pharmacy'), required() { return this.role !== 'admin'; } },
+  pharmacyIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Pharmacy' }], default: [] },
+  accountPharmacyId: { type: Schema.Types.ObjectId, ref: 'Pharmacy', default: null },
   name: text,
   email: { ...text, lowercase: true, unique: true },
   passwordHash: { type: String, required: true, select: false },
