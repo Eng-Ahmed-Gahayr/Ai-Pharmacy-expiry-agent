@@ -44,6 +44,9 @@ Common status codes: `400` validation error, `401` missing/invalid token, `402` 
 |---|---|---|---|---|
 | `GET` | `/api/medicines` | `owner`, `employee` | Optional `?q=` | `401`, `403` |
 | `POST` | `/api/medicines` | `owner`, `employee` | `{ name, category, strength? }` | `400`, `402`, `409` |
+| `PATCH` | `/api/medicines/:id/low-stock-threshold` | `owner` | `{ lowStockThreshold }` (integer `0`–`1000000`; `0` disables the alert) | `400`, `402`, `404` |
+| `GET` | `/api/stock` | `owner`, `employee` | — (medicine totals exclude expired batches; includes threshold and low-stock state) | `401`, `403` |
+| `GET` | `/api/restock-requests` | `owner`, `employee` | — (confirmed restock requests for this pharmacy) | `401`, `403` |
 | `GET` | `/api/batches` | `owner`, `employee` | Optional `?status=active\|removed\|finished&level=expired\|urgent\|soon\|normal&q=&category=&includeExpired=true\|false` | `401`, `403` |
 | `GET` | `/api/batches/:id` | `owner`, `employee` | — | `401`, `404` |
 | `POST` | `/api/batches` | `owner`, `employee` | `{ medicineName, category, batchNo, quantity, expiryDate ("YYYY-MM" or "YYYY-MM-DD"), strength?, supplier?, purchasePrice? }` — finds/creates medicine, rejects duplicate `(pharmacyId, medicineId, batchNo)` | `400`, `402`, `409` |
@@ -64,7 +67,7 @@ Notes:
 ## Alerts & Daily Job
 | Method | Path | Role | Inputs | Errors |
 |---|---|---|---|---|
-| `GET` | `/api/alerts` | `owner`, `employee` | Optional `?unread=true&level=` | `401`, `403` |
+| `GET` | `/api/alerts` | `owner`, `employee` | Optional `?unread=true&level=low_stock` (expiry and low-stock alerts) | `401`, `403` |
 | `PATCH` | `/api/alerts/:id/read` | `owner`, `employee` | — | `401`, `402`, `404` |
 | `POST` | `/api/alerts/run` | `owner`, `admin` | — (triggers idempotent alert check for own pharmacy or all for admin) | `401`, `402`, `403` |
 | `GET` | `/api/settings` | `owner`, `employee` | — (returns pharmacy thresholds, alertEmail, subscriptionStatus, integration flags) | `401`, `403` |
@@ -86,10 +89,10 @@ Returns deterministic `items`, `valueAtRisk`, `missingPrice`, `totalQuantity`, `
 | `POST` | `/api/agent/tools/report` | `owner`, `employee` | `{ level?, from?, to?, category?, supplier? }` (read-only) | `401`, `403` |
 | `GET` | `/api/agent/summary` | `owner`, `employee` | — (returns latest daily Somali summary and status: `gemini`, `template`, `not_configured`, or `rate_limited`) | `401`, `403` |
 | `POST` | `/api/agent/summary/generate` | `owner` | — (generates or falls back without breaking alerts) | `401`, `402`, `403` |
-| `POST` | `/api/agent/chat` | `owner`, `employee` | JSON `{ message, messages? }` or `multipart/form-data` (`message`, `messages?`, `image`). Answers from read-only tools only; creates pending draft cards (`register_batch` / `stock_action`) without saving. Refuses user/password/delete tools. Returns graceful `ok: false` when Gemini is unconfigured/rate-limited. | `400`, `401`, `403` |
+| `POST` | `/api/agent/chat` | `owner`, `employee` | JSON `{ message, messages? }` or `multipart/form-data` (`message`, `messages?`, `image`). Answers from read-only tools; creates pending `register_batch`, `stock_action`, or `restock_request` drafts without saving. Restock draft never guesses quantity and never changes stock. Refuses user/password/delete tools. Returns graceful `ok: false` when Gemini is unconfigured/rate-limited. | `400`, `401`, `403` |
 | `POST` | `/api/agent/proposals` | `owner`, `employee` | `{ batchId, type: 'set_quantity' \| 'finished' \| 'removed', quantity?, note? }` (creates pending proposal; never modifies stock!) | `400`, `402`, `404` |
 | `GET` | `/api/agent/proposals` | `owner`, `employee` | — (lists pending proposals for own pharmacy) | `401`, `403` |
-| `PATCH` | `/api/agent/proposals/:id` | `owner`, `employee` | `{ payload? }` (for `register_batch`) or `{ type?, quantity?, note? }` (for `stock_action`). Edits pending draft without saving. | `400`, `402`, `404` |
-| `POST` | `/api/agent/proposals/:id/confirm` | `owner`, `employee` | `{ confirm: true }` (executes stored proposal through `createBatchRecord` or `applyStockAction` & writes `ActionLog`) | `400`, `402`, `404`, `409` |
+| `PATCH` | `/api/agent/proposals/:id` | `owner`, `employee` | `{ payload? }` (for `register_batch` / `restock_request`) or `{ type?, quantity?, note? }` (for `stock_action`). Edits pending draft without saving. | `400`, `402`, `404` |
+| `POST` | `/api/agent/proposals/:id/confirm` | `owner`, `employee` | `{ confirm: true }` (registers batch, applies stock action, or saves a restock request; restock request does not change stock) | `400`, `402`, `404`, `409` |
 | `POST` | `/api/agent/proposals/:id/cancel` | `owner`, `employee` | — | `402`, `404` |
 | `POST` | `/api/scan` | `owner`, `employee` | `multipart/form-data` with `image` file (`jpeg`/`png`/`webp`, max 5 MB). Returns draft fields only; unclear fields are empty `""` / `null`. Never writes to DB. | `400`, `401`, `429`, `503` |

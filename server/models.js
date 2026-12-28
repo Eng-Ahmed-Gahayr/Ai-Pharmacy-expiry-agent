@@ -34,6 +34,7 @@ const medicine = new Schema({
   strength: { type: String, trim: true, default: '' },
   category: text,
   barcode: { type: String, trim: true, default: '' },
+  lowStockThreshold: { type: Number, min: 0, max: 1000000, default: 0, validate: Number.isInteger },
 }, opts);
 medicine.index({ pharmacyId: 1, name: 1, strength: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
 medicine.index(
@@ -80,6 +81,39 @@ const alert = new Schema({
 // Hal digniin heer kasta; haddii taariikhda la saxo, mid cusub ayaa la oggol yahay.
 alert.index({ batchId: 1, level: 1, expiryDate: 1 }, { unique: true });
 
+const stockAlert = new Schema({
+  pharmacyId: ref('Pharmacy'),
+  medicineId: ref('Medicine'),
+  threshold: { type: Number, min: 1, required: true },
+  availableQuantity: { type: Number, min: 0, required: true },
+  message: text,
+  readAt: Date,
+  clearedAt: Date,
+  active: { type: Boolean, default: true },
+  emailStatus: {
+    type: String,
+    enum: ['sent', 'failed', 'not_configured', 'skipped'],
+    default: 'not_configured',
+  },
+  emailError: { type: String, default: '' },
+  emailSentAt: Date,
+}, opts);
+stockAlert.index(
+  { pharmacyId: 1, medicineId: 1 },
+  { unique: true, partialFilterExpression: { active: true } }
+);
+
+const restockRequest = new Schema({
+  pharmacyId: ref('Pharmacy'),
+  medicineId: ref('Medicine'),
+  requestedQuantity: { type: Number, min: 1, required: true, validate: Number.isInteger },
+  supplier: { type: String, trim: true, default: '', maxlength: 160 },
+  note: { type: String, trim: true, default: '', maxlength: 300 },
+  status: { type: String, enum: ['requested', 'received', 'cancelled'], default: 'requested' },
+  createdBy: ref('User'),
+}, opts);
+restockRequest.index({ pharmacyId: 1, createdAt: -1 });
+
 const actionLog = new Schema({
   pharmacyId: ref('Pharmacy'),
   userId: ref('User'),
@@ -99,6 +133,7 @@ const jobRun = new Schema({
   finishedAt: Date,
   status: { type: String, enum: ['running', 'success', 'failed'], default: 'running' },
   alertsCreated: { type: Number, default: 0 },
+  lowStockAlertsCreated: { type: Number, default: 0 },
   emailsSent: { type: Number, default: 0 },
   emailsFailed: { type: Number, default: 0 },
   error: { type: String, default: '' },
@@ -130,16 +165,16 @@ dailySummary.index({ pharmacyId: 1, dateKey: 1 }, { unique: true });
 const agentProposal = new Schema({
   pharmacyId: ref('Pharmacy'),
   createdBy: ref('User'),
-  kind: { type: String, enum: ['stock_action', 'register_batch'], default: 'stock_action' },
+  kind: { type: String, enum: ['stock_action', 'register_batch', 'restock_request'], default: 'stock_action' },
   barcodeSource: { type: String, enum: ['', 'pharmacy', 'catalogue', 'unknown'], default: '' },
   batchId: {
     type: Schema.Types.ObjectId,
     ref: 'Batch',
-    required() { return this.kind !== 'register_batch'; },
+    required() { return !['register_batch', 'restock_request'].includes(this.kind); },
   },
   type: {
     type: String,
-    enum: ['set_quantity', 'finished', 'removed', 'register_batch'],
+    enum: ['set_quantity', 'finished', 'removed', 'register_batch', 'restock_request'],
     required: true,
   },
   quantity: { type: Number, min: 0, validate: { validator: v => v == null || Number.isInteger(v) } },
@@ -177,6 +212,8 @@ module.exports = {
   BarcodeCatalogue: model('BarcodeCatalogue', barcodeCatalogue),
   Batch: model('Batch', batch),
   Alert: model('Alert', alert),
+  StockAlert: model('StockAlert', stockAlert),
+  RestockRequest: model('RestockRequest', restockRequest),
   ActionLog: model('ActionLog', actionLog),
   JobRun: model('JobRun', jobRun),
   ErrorLog: model('ErrorLog', errorLog),

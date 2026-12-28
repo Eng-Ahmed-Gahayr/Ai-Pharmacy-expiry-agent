@@ -27,7 +27,9 @@ function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
   const [quantity, setQuantity] = useState(
     draft.kind === 'register_batch'
       ? (p.quantity != null ? String(p.quantity) : '')
-      : (draft.quantity != null ? String(draft.quantity) : '')
+      : draft.kind === 'restock_request'
+        ? (p.requestedQuantity != null ? String(p.requestedQuantity) : '')
+        : (draft.quantity != null ? String(draft.quantity) : '')
   );
   const [expiryDate, setExpiryDate] = useState(p.expiryDate || '');
   const [supplier, setSupplier] = useState(p.supplier || '');
@@ -56,7 +58,15 @@ function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
             purchasePrice: purchasePrice === '' ? '' : Number(purchasePrice),
           },
         }
-        : {
+        : draft.kind === 'restock_request'
+          ? {
+            payload: {
+              requestedQuantity: quantity === '' ? '' : Number(quantity),
+              supplier: supplier.trim(),
+              note: note.trim(),
+            },
+          }
+          : {
           type: actionType,
           quantity: actionType === 'set_quantity' ? (quantity === '' ? '' : Number(quantity)) : undefined,
           note: note.trim(),
@@ -75,7 +85,9 @@ function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
     <div className="rounded-xl border-2 border-primary/30 bg-slate-50 p-3.5 space-y-2.5 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-bold text-primary">
-          {draft.kind === 'register_batch' ? SO.agent.chatKindRegister : SO.agent.chatKindAction}
+          {draft.kind === 'register_batch'
+            ? SO.agent.chatKindRegister
+            : draft.kind === 'restock_request' ? SO.agent.chatKindRestock : SO.agent.chatKindAction}
         </span>
         <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-soon text-soon-text">
           {SO.agent.chatDraftBadge}
@@ -107,6 +119,14 @@ function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
             <div><span className="text-muted">{SO.agent.chatFieldLabels.purchasePrice}:</span> <strong>{p.purchasePrice != null ? `$${p.purchasePrice}` : '—'}</strong></div>
             {p.supplier && <div className="col-span-2"><span className="text-muted">{SO.agent.chatFieldLabels.supplier}:</span> <strong>{p.supplier}</strong></div>}
           </div>
+        ) : draft.kind === 'restock_request' ? (
+          <div className="text-xs space-y-0.5">
+            <div className="font-bold">{p.medicineName || draft.medicineName} {p.strength || ''}</div>
+            <div>{SO.stock.available}: <strong>{p.availableQuantity ?? '—'}</strong> · {SO.stock.threshold}: <strong>{p.lowStockThreshold ?? '—'}</strong></div>
+            <div>{SO.stock.requestedQuantity}: <strong>{p.requestedQuantity ?? '—'}</strong></div>
+            {p.supplier && <div>{SO.agent.chatFieldLabels.supplier}: <strong>{p.supplier}</strong></div>}
+            {p.note && <div className="text-muted">{p.note}</div>}
+          </div>
         ) : (
           <div className="text-xs space-y-0.5">
             <div className="font-bold">{draft.medicineName} ({draft.batchNo})</div>
@@ -132,6 +152,13 @@ function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
               <input value={expiryDate} onChange={e => setExpiryDate(e.target.value)} placeholder="YYYY-MM / YYYY-MM-DD" className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
               <input value={supplier} onChange={e => setSupplier(e.target.value)} placeholder={SO.addBatch.supplier} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
               <input type="number" min="0" step="0.01" value={purchasePrice} onChange={e => setPurchasePrice(e.target.value)} placeholder={SO.addBatch.purchasePrice} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+            </div>
+          ) : draft.kind === 'restock_request' ? (
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold">{SO.stock.requestedQuantity}</label>
+              <input type="number" min="1" step="1" value={quantity} onChange={e => setQuantity(e.target.value)} placeholder={SO.stock.requestedQuantity} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+              <input value={supplier} onChange={e => setSupplier(e.target.value)} placeholder={SO.agent.chatFieldLabels.supplier} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
+              <input value={note} onChange={e => setNote(e.target.value)} placeholder={SO.agent.chatFieldLabels.note} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" />
             </div>
           ) : (
             <div className="space-y-2">
@@ -192,7 +219,7 @@ function DraftCard({ draft, disabled, onConfirm, onCancel, onUpdated }) {
   );
 }
 
-export default function AgentPage({ disabled, onChanged }) {
+export default function AgentPage({ disabled, onChanged, initialMessage = '', onInitialMessageUsed }) {
   const [summary, setSummary] = useState(null);
   const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [toolResult, setToolResult] = useState(null);
@@ -239,6 +266,13 @@ export default function AgentPage({ disabled, onChanged }) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    if (!initialMessage) return;
+    setActiveTab('chat');
+    setInput(initialMessage);
+    if (onInitialMessageUsed) onInitialMessageUsed();
+  }, [initialMessage, onInitialMessageUsed]);
 
   const handleChatScroll = useCallback(() => {
     const el = scrollBoxRef.current;
@@ -398,7 +432,9 @@ export default function AgentPage({ disabled, onChanged }) {
     setMsg('');
     try {
       await apiRequest(`/agent/proposals/${draft.id}/confirm`, { method: 'POST', body: { confirm: true } });
-      setMsg(draft.kind === 'register_batch' ? SO.agent.chatDraftConfirmedRegister : SO.agent.proposalConfirmed);
+      setMsg(draft.kind === 'register_batch'
+        ? SO.agent.chatDraftConfirmedRegister
+        : draft.kind === 'restock_request' ? SO.agent.chatDraftConfirmedRestock : SO.agent.proposalConfirmed);
       await load();
       if (onChanged) onChanged();
     } catch (err) {

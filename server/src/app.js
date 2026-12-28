@@ -11,6 +11,8 @@ const {
   Medicine,
   Batch,
   Alert,
+  StockAlert,
+  RestockRequest,
   ActionLog,
   JobRun,
   ErrorLog,
@@ -47,6 +49,7 @@ const {
   filterReportItems,
   buildSupplierReturnDraft,
   buildPriorityTemplateExplanation,
+  getMedicineStock,
 } = require('./helpers');
 
 const upload = multer({
@@ -777,6 +780,7 @@ function createApp() {
           name: m.name,
           strength: m.strength || '',
           category: m.category,
+          lowStockThreshold: Number.isInteger(m.lowStockThreshold) ? m.lowStockThreshold : 0,
         })),
       });
     } catch (err) {
@@ -804,7 +808,64 @@ function createApp() {
           name: med.name,
           strength: med.strength,
           category: med.category,
+          lowStockThreshold: med.lowStockThreshold || 0,
         },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.patch('/api/medicines/:id/low-stock-threshold', requireAuth, requireRole('owner'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      const raw = req.body?.lowStockThreshold;
+      const threshold = Number(raw);
+      if (raw === undefined || raw === null || raw === '' || !Number.isInteger(threshold) || threshold < 0 || threshold > 1000000) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Low-stock threshold must be an integer from 0 to 1000000' });
+      }
+      const medicine = await Medicine.findOneAndUpdate(
+        { _id: req.params.id, pharmacyId: req.user.pharmacyId },
+        { $set: { lowStockThreshold: threshold } },
+        { returnDocument: 'after', runValidators: true }
+      ).lean();
+      if (!medicine) return res.status(404).json({ error: 'NOT_FOUND', message: 'Medicine not found' });
+      return res.json({ item: { id: String(medicine._id), lowStockThreshold: medicine.lowStockThreshold } });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/stock', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      return res.json({ items: await getMedicineStock(req.user.pharmacyId) });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/restock-requests', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const requests = await RestockRequest.find({ pharmacyId: req.user.pharmacyId }).sort({ createdAt: -1 }).limit(100).lean();
+      const medicineIds = requests.map(request => request.medicineId);
+      const medicines = medicineIds.length
+        ? await Medicine.find({ _id: { $in: medicineIds }, pharmacyId: req.user.pharmacyId }).lean()
+        : [];
+      const medMap = new Map(medicines.map(m => [String(m._id), m]));
+      return res.json({
+        items: requests.map(request => {
+          const medicine = medMap.get(String(request.medicineId));
+          return {
+            id: String(request._id),
+            medicineId: String(request.medicineId),
+            medicineName: medicine ? medicine.name : '',
+            strength: medicine ? medicine.strength || '' : '',
+            requestedQuantity: request.requestedQuantity,
+            supplier: request.supplier || '',
+            note: request.note || '',
+            status: request.status,
+            createdAt: request.createdAt,
+          };
+        }),
       });
     } catch (err) {
       return next(err);
@@ -1071,7 +1132,11 @@ function createApp() {
       if (req.query.unread === 'true') filter.readAt = null;
       if (req.query.level) filter.level = String(req.query.level);
 
-      const alerts = await Alert.find(filter).sort({ createdAt: -1 }).limit(200).lean();
+      const includeExpiry = req.query.level !== 'low_stock';
+      const includeLowStock = !req.query.level || req.query.level === 'low_stock';
+      const alerts = includeExpiry
+        ? await Alert.find(filter).sort({ createdAt: -1 }).limit(200).lean()
+        : [];
       const batchIds = [...new Set(alerts.map(a => String(a.batchId)))];
       const batches = await Batch.find({ _id: { $in: batchIds }, pharmacyId: req.user.pharmacyId }).lean();
       const meds = await Medicine.find({
@@ -1081,13 +1146,28 @@ function createApp() {
       const medMap = new Map(meds.map(m => [String(m._id), m]));
       const batchMap = new Map(batches.map(b => [String(b._id), b]));
 
-      return res.json({
-        emailConfigured: isEmailConfigured(getConfig()),
-        items: alerts.map(a => {
+      let stockItems = [];
+      if (includeLowStock) {
+        const stockFilter = { pharmacyId: req.user.pharmacyId };
+        if (req.query.unread === 'true') {
+          stockFilter.readAt = null;
+          stockFilter.active = true;
+        }
+        stockItems = await StockAlert.find(stockFilter).sort({ createdAt: -1 }).limit(200).lean();
+      }
+      const stockMedicineIds = [...new Set(stockItems.map(a => String(a.medicineId)))];
+      const stockMedicines = stockMedicineIds.length
+        ? await Medicine.find({ _id: { $in: stockMedicineIds }, pharmacyId: req.user.pharmacyId }).lean()
+        : [];
+      const stockMedicineMap = new Map(stockMedicines.map(m => [String(m._id), m]));
+
+      const items = [
+        ...alerts.map(a => {
           const b = batchMap.get(String(a.batchId));
           const med = b ? medMap.get(String(b.medicineId)) : null;
           return {
             id: String(a._id),
+            type: 'expiry',
             batchId: String(a.batchId),
             medicineName: med ? med.name : '',
             batchNo: b ? b.batchNo : '',
@@ -1100,6 +1180,29 @@ function createApp() {
             createdAt: a.createdAt,
           };
         }),
+        ...stockItems.map(a => {
+          const med = stockMedicineMap.get(String(a.medicineId));
+          return {
+            id: String(a._id),
+            type: 'low_stock',
+            medicineId: String(a.medicineId),
+            medicineName: med ? med.name : '',
+            strength: med ? med.strength || '' : '',
+            availableQuantity: a.availableQuantity,
+            threshold: a.threshold,
+            message: a.message,
+            clearedAt: a.clearedAt || null,
+            readAt: a.readAt || null,
+            emailStatus: a.emailStatus || 'not_configured',
+            emailError: a.emailError || '',
+            createdAt: a.createdAt,
+          };
+        }),
+      ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 200);
+
+      return res.json({
+        emailConfigured: isEmailConfigured(getConfig()),
+        items,
       });
     } catch (err) {
       return next(err);
@@ -1113,8 +1216,14 @@ function createApp() {
         { $set: { readAt: new Date() } },
         { returnDocument: 'after' }
       ).lean();
-      if (!alert) return res.status(404).json({ error: 'NOT_FOUND', message: 'Alert not found' });
-      return res.json({ ok: true, id: String(alert._id), readAt: alert.readAt });
+      const stockAlert = alert ? null : await StockAlert.findOneAndUpdate(
+        { _id: req.params.id, pharmacyId: req.user.pharmacyId },
+        { $set: { readAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      const updated = alert || stockAlert;
+      if (!updated) return res.status(404).json({ error: 'NOT_FOUND', message: 'Alert not found' });
+      return res.json({ ok: true, id: String(updated._id), readAt: updated.readAt });
     } catch (err) {
       return next(err);
     }
@@ -1180,11 +1289,13 @@ function createApp() {
     try {
       const items = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
       const summary = summarizeBatches(items);
-      const [unreadAlerts, jobWarning, latestSummary] = await Promise.all([
+      const [unreadExpiryAlerts, unreadStockAlerts, jobWarning, latestSummary] = await Promise.all([
         Alert.countDocuments({ pharmacyId: req.user.pharmacyId, readAt: null }),
+        StockAlert.countDocuments({ pharmacyId: req.user.pharmacyId, readAt: null, active: true }),
         checkJobWarning(),
         DailySummary.findOne({ pharmacyId: req.user.pharmacyId }).sort({ dateKey: -1 }).lean(),
       ]);
+      const unreadAlerts = unreadExpiryAlerts + unreadStockAlerts;
 
       return res.json({
         ...summary,
@@ -1568,6 +1679,25 @@ function createApp() {
             };
           }
 
+          if (name === 'list_low_stock') {
+            let items = (await getMedicineStock(pharmacyId)).filter(item => item.needsRestock);
+            if (args.q) {
+              const q = String(args.q).trim().toLowerCase();
+              items = items.filter(item => `${item.name} ${item.strength}`.toLowerCase().includes(q));
+            }
+            return {
+              dataAsPassiveRecords: true,
+              count: items.length,
+              items: items.slice(0, 40).map(item => ({
+                id: item.id,
+                medicineName: sanitizeDataText(item.name),
+                strength: sanitizeDataText(item.strength, 40),
+                availableQuantity: item.availableQuantity,
+                lowStockThreshold: item.lowStockThreshold,
+              })),
+            };
+          }
+
           if (name === 'get_expiry_report') {
             const all = await getEnrichedBatches(pharmacyId, req.pharmacy);
             const filtered = filterReportItems(all, {
@@ -1801,6 +1931,74 @@ function createApp() {
             };
           }
 
+          if (name === 'propose_restock_request') {
+            if (isUnpaid) {
+              return { ok: false, error: 'PAYMENT_REQUIRED', message: 'Subscription is unpaid; account is read-only' };
+            }
+            let medicine = null;
+            if (args.medicineId) {
+              medicine = await Medicine.findOne({ _id: args.medicineId, pharmacyId }).lean();
+            } else if (args.medicineName) {
+              const q = String(args.medicineName).trim().toLowerCase();
+              const matches = await Medicine.find({ pharmacyId }).lean();
+              const found = matches.filter(m => m.name.toLowerCase().includes(q));
+              if (found.length > 1) {
+                return {
+                  ok: false,
+                  error: 'AMBIGUOUS_MEDICINE',
+                  message: 'Multiple medicines matched; ask the user to clarify the medicine name.',
+                  candidates: found.slice(0, 8).map(m => ({ id: String(m._id), medicineName: m.name, strength: m.strength || '' })),
+                };
+              }
+              medicine = found[0] || null;
+            }
+            if (!medicine) {
+              return { ok: false, error: 'MEDICINE_NOT_FOUND', message: 'Medicine not found in this pharmacy; ask the user for its exact name.' };
+            }
+
+            const stock = (await getMedicineStock(pharmacyId)).find(item => item.id === String(medicine._id));
+            const rawQuantity = args.requestedQuantity;
+            const requestedQuantity = Number.isInteger(Number(rawQuantity)) && rawQuantity !== undefined && rawQuantity !== null && rawQuantity !== '' && Number(rawQuantity) > 0
+              ? Number(rawQuantity)
+              : null;
+            const missingFields = requestedQuantity === null ? ['requestedQuantity'] : [];
+            const payload = {
+              medicineId: String(medicine._id),
+              medicineName: medicine.name,
+              strength: medicine.strength || '',
+              availableQuantity: stock?.availableQuantity || 0,
+              lowStockThreshold: stock?.lowStockThreshold || 0,
+              requestedQuantity,
+              supplier: typeof args.supplier === 'string' ? args.supplier.trim().slice(0, 160) : '',
+              note: typeof args.note === 'string' ? args.note.trim().slice(0, 300) : '',
+            };
+            const proposal = await AgentProposal.create({
+              pharmacyId,
+              createdBy: req.user.id,
+              kind: 'restock_request',
+              type: 'restock_request',
+              payload,
+              missingFields,
+              note: payload.note,
+              status: 'pending',
+            });
+            const formatted = formatProposal(proposal.toObject());
+            return {
+              ok: true,
+              saved: false,
+              message: 'Restock request draft created. Nothing is ordered or added to stock until the user clicks Xaqiiji.',
+              draft: {
+                draftId: formatted.id,
+                medicineName: medicine.name,
+                availableQuantity: payload.availableQuantity,
+                lowStockThreshold: payload.lowStockThreshold,
+                requestedQuantity,
+                missingFields,
+              },
+              _drafts: [formatted],
+            };
+          }
+
           return { ok: false, error: 'TOOL_NOT_ALLOWED', message: 'This action is not allowed in chat.' };
         };
 
@@ -1929,6 +2127,26 @@ function createApp() {
         proposal.payload = checked.draft;
         proposal.missingFields = checked.missingFields;
         proposal.markModified('payload');
+      } else if (proposal.kind === 'restock_request') {
+        const merged = { ...(proposal.payload || {}), ...(req.body?.payload || req.body || {}) };
+        const rawQuantity = merged.requestedQuantity;
+        const requestedQuantity = rawQuantity !== '' && rawQuantity !== null && rawQuantity !== undefined
+          ? Number(rawQuantity)
+          : NaN;
+        if (!Number.isInteger(requestedQuantity) || requestedQuantity < 1 || requestedQuantity > 1000000) {
+          proposal.payload = { ...merged, requestedQuantity: null };
+          proposal.missingFields = ['requestedQuantity'];
+        } else {
+          proposal.payload = {
+            ...merged,
+            requestedQuantity,
+            supplier: typeof merged.supplier === 'string' ? merged.supplier.trim().slice(0, 160) : '',
+            note: typeof merged.note === 'string' ? merged.note.trim().slice(0, 300) : '',
+          };
+          proposal.missingFields = [];
+          proposal.note = proposal.payload.note;
+        }
+        proposal.markModified('payload');
       } else {
         const nextType = req.body?.type || proposal.type;
         if (!['set_quantity', 'finished', 'removed'].includes(nextType)) {
@@ -2019,6 +2237,38 @@ function createApp() {
           proposalId: String(proposal._id),
           actionLogId: created.log ? String(created.log._id) : null,
           item: created.item,
+        });
+      }
+
+      if (proposal.kind === 'restock_request') {
+        const requestedQuantity = Number(proposal.payload?.requestedQuantity);
+        if (!Number.isInteger(requestedQuantity) || requestedQuantity < 1 || requestedQuantity > 1000000) {
+          return res.status(400).json({ error: 'MISSING_FIELDS', missingFields: ['requestedQuantity'], message: 'Geli tirada la codsanayo ka hor Xaqiiji.' });
+        }
+        const medicine = await Medicine.findOne({
+          _id: proposal.payload?.medicineId,
+          pharmacyId: req.user.pharmacyId,
+        }).lean();
+        if (!medicine) return res.status(404).json({ error: 'NOT_FOUND', message: 'Medicine not found' });
+        const request = await RestockRequest.create({
+          pharmacyId: req.user.pharmacyId,
+          medicineId: medicine._id,
+          requestedQuantity,
+          supplier: String(proposal.payload?.supplier || '').trim().slice(0, 160),
+          note: String(proposal.payload?.note || '').trim().slice(0, 300),
+          createdBy: req.user.id,
+        });
+        proposal.status = 'confirmed';
+        proposal.resolvedBy = req.user.id;
+        proposal.resolvedAt = new Date();
+        await proposal.save();
+        return res.json({
+          ok: true,
+          kind: 'restock_request',
+          proposalId: String(proposal._id),
+          requestId: String(request._id),
+          requestedQuantity: request.requestedQuantity,
+          stockChanged: false,
         });
       }
 

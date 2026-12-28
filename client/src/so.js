@@ -62,6 +62,7 @@ export const SO = {
     dashboard: 'Xarunta',
     add: 'Ku dar',
     batches: 'Batch-yada',
+    stock: 'Kaydka',
     alerts: 'Digniinaha',
     reports: 'Warbixin',
     agent: 'Kaaliye',
@@ -217,6 +218,28 @@ export const SO = {
       saveRowEdits: 'Cusboonaysii qabyada',
       empty: 'Wax shay ah lagama soo saarin qaansheegta.',
     },
+  },
+
+  // S7 stock thresholds and confirmed restock requests
+  stock: {
+    title: 'Kaydka dawooyinka',
+    subtitle: 'La soco tirada la heli karo, dejiso xadka digniinta, una dir Kaaliye si uu qabyo dib-u-buuxin u diyaariyo.',
+    empty: 'Weli dawooyin lama diiwaangelin.',
+    available: 'La heli karo',
+    thresholdLabel: 'Xadka digniinta (0 = dami)',
+    threshold: 'Xadka',
+    saveThreshold: 'Kaydi xadka',
+    thresholdSaved: 'Xadka kaydka hoose waa la kaydiyey.',
+    zeroNote: 'Tirada la heli karo kuma jiraan batch-yada dhacay. Xadku 0 yahay digniintu way dansan tahay.',
+    lowLabel: 'Kayd hoose',
+    lowAlertTitle: 'Digniin kayd hoose',
+    recovered: 'Kaydku wuu soo kabtay',
+    askAgent: 'Kaaliye u dir',
+    requestedQuantity: 'Tirada la codsanayo',
+    requestsTitle: 'Codsiyada dib-u-buuxinta ee la xaqiijiyey',
+    requestsEmpty: 'Weli codsi dib-u-buuxin lama xaqiijin.',
+    requestedStatus: 'La xaqiijiyey; stock lama beddelin',
+    restockConfirmed: 'Codsiga dib-u-buuxinta waa la kaydiyey. Tirada stock-ga isma beddelin.',
   },
 
   // Batches
@@ -391,6 +414,7 @@ export const SO = {
     chatKindAction: 'Tallaabo Kayd',
     chatDraftUpdated: 'Qabyada waa la cusboonaysiiyay. Guji Xaqiiji si loo kaydiyo.',
     chatDraftConfirmedRegister: 'Batch-ka waa la diiwaangeliyay oo ActionLog waa lagu qoray.',
+    chatDraftConfirmedRestock: 'Codsiga dib-u-buuxinta waa la kaydiyey. Tirada stock-ga isma beddelin.',
     chatDraftNotConfigured: 'Kaaliyaha AI (Gemini) lama habayn. Foomamka caadiga ah (Ku dar, Batch-yada, Digniinaha, Warbixin) way shaqaynayaan.',
     chatFieldLabels: {
       medicineName: 'Magaca dawada',
@@ -402,7 +426,10 @@ export const SO = {
       expiryDate: 'Taariikhda dhicitaanka',
       supplier: 'Keene',
       purchasePrice: 'Qiimaha iibka',
+      requestedQuantity: 'Tirada la codsanayo',
+      note: 'Faahfaahin',
     },
+    chatKindRestock: 'Qabyo Dib-u-buuxin',
     chatActionLabels: {
       set_quantity: 'Beddel tiro',
       finished: 'Dhammaaday',

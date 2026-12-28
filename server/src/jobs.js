@@ -1,4 +1,4 @@
-const { Pharmacy, Batch, Medicine, Alert, JobRun } = require('../models');
+const { Pharmacy, Batch, Medicine, Alert, StockAlert, JobRun } = require('../models');
 const { daysLeft, level, mogadishuDateKey, mogadishuHour, formatUtcDate } = require('../expiry');
 const { getConfig } = require('./config');
 const { sendAlertEmail } = require('./email');
@@ -10,6 +10,10 @@ function buildAlertMessage(medicineName, batchNo, expiryDate, lvl, days) {
     return `${medicineName} (Batch ${batchNo}) wuu dhacay ${dateStr} (${Math.abs(days)} maalmood dhaafay). Ka saar kaydka la heli karo.`;
   }
   return `${medicineName} (Batch ${batchNo}) wuxuu dhacayaa ${dateStr} (${days} maalmood haray, heerka ${lvl} maalmood).`;
+}
+
+function buildLowStockAlertMessage(medicineName, availableQuantity, threshold) {
+  return `Kaydka ${medicineName} waa hooseeyaa: ${availableQuantity} xabbo ayaa la heli karaa, xadka digniintuna waa ${threshold}.`;
 }
 
 // Run deterministic expiry checks for one pharmacy or all active pharmacies.
@@ -27,6 +31,7 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
   }
 
   let alertsCreated = 0;
+  let lowStockAlertsCreated = 0;
   let emailsSent = 0;
   let emailsFailed = 0;
 
@@ -47,9 +52,16 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
 
       const meds = await Medicine.find({ pharmacyId: pharmacy._id }).lean();
       const medById = new Map(meds.map(m => [String(m._id), m]));
+      const availableByMedicine = new Map(meds.map(m => [String(m._id), 0]));
 
       for (const b of batches) {
         const days = daysLeft(b.expiryDate, now);
+        if (days >= 0) {
+          const medicineId = String(b.medicineId);
+          if (availableByMedicine.has(medicineId)) {
+            availableByMedicine.set(medicineId, availableByMedicine.get(medicineId) + b.quantity);
+          }
+        }
         const lvl = level(days, thresholds);
         if (lvl === 'normal') continue;
 
@@ -106,6 +118,66 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
           if (emailRes.status === 'failed') emailsFailed += 1;
         }
       }
+
+      for (const med of meds) {
+        const threshold = Number.isInteger(med.lowStockThreshold) ? med.lowStockThreshold : 0;
+        const availableQuantity = availableByMedicine.get(String(med._id)) || 0;
+        const activeQuery = {
+          pharmacyId: pharmacy._id,
+          medicineId: med._id,
+          active: true,
+        };
+        if (threshold <= 0 || availableQuantity > threshold) {
+          await StockAlert.updateOne(activeQuery, { $set: { clearedAt: now, active: false } });
+          continue;
+        }
+
+        const medicineName = med.strength ? `${med.name} ${med.strength}` : med.name;
+        const message = buildLowStockAlertMessage(medicineName, availableQuantity, threshold);
+        const existing = await StockAlert.findOne(activeQuery).lean();
+        if (existing) {
+          await StockAlert.updateOne(
+            { _id: existing._id, pharmacyId: pharmacy._id },
+            { $set: { threshold, availableQuantity, message } }
+          );
+          continue;
+        }
+
+        let created;
+        try {
+          created = await StockAlert.create({
+            pharmacyId: pharmacy._id,
+            medicineId: med._id,
+            threshold,
+            availableQuantity,
+            message,
+            emailStatus: 'not_configured',
+          });
+          alertsCreated += 1;
+          lowStockAlertsCreated += 1;
+        } catch (err) {
+          if (err && err.code === 11000) continue;
+          throw err;
+        }
+
+        if (sendEmails) {
+          const emailRes = await sendAlertEmail({
+            to: pharmacy.alertEmail || '',
+            subject: `Digniin kayd hoose: ${medicineName}`,
+            text: message,
+          });
+          await StockAlert.updateOne(
+            { _id: created._id, pharmacyId: pharmacy._id },
+            { $set: {
+              emailStatus: emailRes.status,
+              emailError: emailRes.error || '',
+              emailSentAt: emailRes.status === 'sent' ? new Date() : undefined,
+            } }
+          );
+          if (emailRes.status === 'sent') emailsSent += 1;
+          if (emailRes.status === 'failed') emailsFailed += 1;
+        }
+      }
     }
 
     if (job) {
@@ -116,6 +188,7 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
             status: 'success',
             finishedAt: new Date(),
             alertsCreated,
+            lowStockAlertsCreated,
             emailsSent,
             emailsFailed,
           },
@@ -123,7 +196,7 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
       );
     }
 
-    return { ok: true, runDate, alertsCreated, emailsSent, emailsFailed };
+    return { ok: true, runDate, alertsCreated, lowStockAlertsCreated, emailsSent, emailsFailed };
   } catch (err) {
     if (job) {
       await JobRun.updateOne(
@@ -134,6 +207,7 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
             finishedAt: new Date(),
             error: err?.message || String(err),
             alertsCreated,
+            lowStockAlertsCreated,
             emailsSent,
             emailsFailed,
           },
@@ -141,7 +215,7 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
       );
     }
     await logError('daily_expiry_job', err, { pharmacyId: pharmacyId || undefined });
-    return { ok: false, runDate, alertsCreated, emailsSent, emailsFailed, error: err?.message || String(err) };
+    return { ok: false, runDate, alertsCreated, lowStockAlertsCreated, emailsSent, emailsFailed, error: err?.message || String(err) };
   }
 }
 
@@ -221,6 +295,7 @@ function stopScheduler() {
 
 module.exports = {
   buildAlertMessage,
+  buildLowStockAlertMessage,
   runExpiryJob,
   checkJobWarning,
   startScheduler,

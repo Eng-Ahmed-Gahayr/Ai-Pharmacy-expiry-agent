@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { BellRing, Check, Mail, Play, MessageCircle } from 'lucide-react';
+import { BellRing, Check, Mail, Play, MessageCircle, Sparkles } from 'lucide-react';
 import { apiRequest } from '../api';
 import { SO } from '../so';
 import StatusBadge from '../components/StatusBadge';
@@ -8,7 +8,7 @@ function buildWhatsAppUrl(text) {
   return `https://wa.me/?text=${encodeURIComponent(String(text || '').slice(0, 1800))}`;
 }
 
-export default function AlertsPage({ user, disabled, onChanged }) {
+export default function AlertsPage({ user, disabled, onChanged, onRestockAsk }) {
   const [items, setItems] = useState([]);
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [emailConfigured, setEmailConfigured] = useState(false);
@@ -159,14 +159,22 @@ export default function AlertsPage({ user, disabled, onChanged }) {
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <StatusBadge level={a.level} compact />
+                {a.type === 'low_stock' ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-950 px-2.5 py-1 text-xs font-bold">
+                    <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
+                    {SO.stock.lowAlertTitle}
+                  </span>
+                ) : <StatusBadge level={a.level} compact />}
                 <span className="text-xs text-muted">
-                  {SO.alerts.emailStatus[a.emailStatus] || a.emailStatus}
+                  {a.clearedAt ? SO.stock.recovered : (SO.alerts.emailStatus[a.emailStatus] || a.emailStatus)}
                 </span>
               </div>
               <p className="text-sm font-medium text-ink">{a.message}</p>
+              {a.type === 'low_stock' && (
+                <p className="text-xs text-muted">{SO.stock.available}: {a.availableQuantity} · {SO.stock.threshold}: {a.threshold}</p>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-                <span>{a.expiryDate}</span>
+                <span>{a.expiryDate || new Date(a.createdAt).toLocaleDateString()}</span>
                 <div className="flex flex-wrap items-center gap-2">
                   <a
                     href={buildWhatsAppUrl(a.message)}
@@ -177,6 +185,17 @@ export default function AlertsPage({ user, disabled, onChanged }) {
                     <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{SO.alerts.sendWhatsApp}</span>
                   </a>
+                  {a.type === 'low_stock' && !a.clearedAt && (
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => onRestockAsk?.({ name: a.medicineName, strength: a.strength, availableQuantity: a.availableQuantity, lowStockThreshold: a.threshold })}
+                      className="inline-flex items-center gap-1 rounded-lg bg-primary text-white font-semibold px-3 py-1.5 min-h-[36px] disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      {SO.stock.askAgent}
+                    </button>
+                  )}
                   {a.readAt ? (
                     <span className="inline-flex items-center gap-1 text-normal font-semibold">
                       <Check className="h-3.5 w-3.5" aria-hidden="true" />

@@ -48,6 +48,34 @@ async function getEnrichedBatches(pharmacyId, pharmacy, { now = new Date() } = {
   return batches.map(b => enrichBatch(b, medById, thresholds, now));
 }
 
+async function getMedicineStock(pharmacyId, { now = new Date() } = {}) {
+  const [medicines, batches] = await Promise.all([
+    Medicine.find({ pharmacyId }).sort({ name: 1 }).lean(),
+    Batch.find({ pharmacyId, status: 'active', quantity: { $gt: 0 } }).lean(),
+  ]);
+  const availableByMedicine = new Map(medicines.map(m => [String(m._id), 0]));
+  for (const batch of batches) {
+    if (daysLeft(batch.expiryDate, now) < 0) continue;
+    const medicineId = String(batch.medicineId);
+    if (availableByMedicine.has(medicineId)) {
+      availableByMedicine.set(medicineId, availableByMedicine.get(medicineId) + batch.quantity);
+    }
+  }
+  return medicines.map(m => {
+    const availableQuantity = availableByMedicine.get(String(m._id)) || 0;
+    const lowStockThreshold = Number.isInteger(m.lowStockThreshold) ? m.lowStockThreshold : 0;
+    return {
+      id: String(m._id),
+      name: m.name,
+      strength: m.strength || '',
+      category: m.category,
+      availableQuantity,
+      lowStockThreshold,
+      needsRestock: lowStockThreshold > 0 && availableQuantity <= lowStockThreshold,
+    };
+  });
+}
+
 function summarizeBatches(items, now = new Date()) {
   const activeItems = items.filter(b => b.status === 'active' && b.quantity > 0);
   const counts = { expired: 0, urgent: 0, soon: 0, normal: 0 };
@@ -396,6 +424,7 @@ function buildPriorityTemplateExplanation(ranked) {
 module.exports = {
   enrichBatch,
   getEnrichedBatches,
+  getMedicineStock,
   summarizeBatches,
   validateRegisterInput,
   createBatchRecord,

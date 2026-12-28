@@ -32,6 +32,8 @@ const {
   Medicine,
   Batch,
   Alert,
+  StockAlert,
+  RestockRequest,
   ActionLog,
   JobRun,
   ErrorLog,
@@ -80,6 +82,8 @@ before(async () => {
     Medicine.deleteMany({}),
     Batch.deleteMany({}),
     Alert.deleteMany({}),
+    StockAlert.deleteMany({}),
+    RestockRequest.deleteMany({}),
     ActionLog.deleteMany({}),
     JobRun.deleteMany({}),
     ErrorLog.deleteMany({}),
@@ -94,6 +98,8 @@ before(async () => {
     Medicine.syncIndexes(),
     Batch.syncIndexes(),
     Alert.syncIndexes(),
+    StockAlert.syncIndexes(),
+    RestockRequest.syncIndexes(),
     BarcodeCatalogue.syncIndexes(),
   ]);
 
@@ -2342,7 +2348,7 @@ describe('Claude (Anthropic API) Provider with Mocks', () => {
   });
 });
 
-describe('S6: Pro multi-branch accounts and isolation', () => {
+describe('S6-S7: Pro branches, low-stock alerts, and restock requests', () => {
   it('lets Pro owners add branches, switch securely, and see an aggregate expiry summary', async () => {
     const basicBranchAttempt = await api('/api/branches', {
       method: 'POST', token: ownerBToken,
@@ -2446,5 +2452,153 @@ describe('S6: Pro multi-branch accounts and isolation', () => {
     });
     assert.equal(res.status, 403);
     assert.equal(res.data.error, 'FORBIDDEN');
+  });
+
+  it('tracks low stock from non-expired batches, clears and reopens alerts, and scopes thresholds', async () => {
+    const medicine = await Medicine.create({
+      pharmacyId: pharmA.id,
+      name: 'S7 Shelf Medicine',
+      strength: '25mg',
+      category: 'Tablet',
+      lowStockThreshold: 10,
+    });
+    const validBatch = await Batch.create({
+      pharmacyId: pharmA.id,
+      medicineId: medicine._id,
+      batchNo: 'S7-STOCK-1',
+      quantity: 4,
+      expiryDate: new Date('2035-01-31T00:00:00.000Z'),
+      status: 'active',
+    });
+    await Batch.create({
+      pharmacyId: pharmA.id,
+      medicineId: medicine._id,
+      batchNo: 'S7-EXPIRED-1',
+      quantity: 100,
+      expiryDate: new Date('2020-01-31T00:00:00.000Z'),
+      status: 'active',
+    });
+
+    const now = new Date('2026-12-28T12:00:00.000Z');
+    const firstRun = await runExpiryJob({ now, pharmacyId: pharmA.id, recordJobRun: false, sendEmails: false });
+    assert.equal(firstRun.ok, true);
+    assert.equal(firstRun.lowStockAlertsCreated, 1);
+    const secondRun = await runExpiryJob({ now, pharmacyId: pharmA.id, recordJobRun: false, sendEmails: false });
+    assert.equal(secondRun.lowStockAlertsCreated, 0);
+
+    const stockRes = await api('/api/stock', { token: ownerAToken });
+    const stockItem = stockRes.data.items.find(item => item.id === String(medicine._id));
+    assert.equal(stockItem.availableQuantity, 4);
+    assert.equal(stockItem.lowStockThreshold, 10);
+    assert.equal(stockItem.needsRestock, true);
+    assert.equal(stockRes.data.items.some(item => item.id === String(batchB1.medicineId)), false);
+
+    const alertRes = await api('/api/alerts?level=low_stock', { token: ownerAToken });
+    const lowAlert = alertRes.data.items.find(item => item.medicineId === String(medicine._id));
+    assert.ok(lowAlert);
+    assert.equal(lowAlert.availableQuantity, 4);
+    assert.equal(lowAlert.threshold, 10);
+    assert.match(lowAlert.message, /4 xabbo/);
+
+    const otherPharmacyMedicine = await Medicine.findById(batchB1.medicineId).lean();
+    assert.ok(otherPharmacyMedicine);
+    const crossScope = await api(`/api/medicines/${otherPharmacyMedicine._id}/low-stock-threshold`, {
+      method: 'PATCH', token: ownerAToken, body: { lowStockThreshold: 5 },
+    });
+    assert.equal(crossScope.status, 404);
+    const invalid = await api(`/api/medicines/${medicine._id}/low-stock-threshold`, {
+      method: 'PATCH', token: ownerAToken, body: { lowStockThreshold: 1.5 },
+    });
+    assert.equal(invalid.status, 400);
+
+    await Batch.updateOne({ _id: validBatch._id, pharmacyId: pharmA.id }, { $set: { quantity: 11 } });
+    await runExpiryJob({ now, pharmacyId: pharmA.id, recordJobRun: false, sendEmails: false });
+    const recovered = await StockAlert.findOne({ pharmacyId: pharmA.id, medicineId: medicine._id }).lean();
+    assert.ok(recovered.clearedAt);
+
+    await Batch.updateOne({ _id: validBatch._id, pharmacyId: pharmA.id }, { $set: { quantity: 2 } });
+    const reopened = await runExpiryJob({ now, pharmacyId: pharmA.id, recordJobRun: false, sendEmails: false });
+    assert.equal(reopened.lowStockAlertsCreated, 1);
+    assert.equal(await StockAlert.countDocuments({ pharmacyId: pharmA.id, medicineId: medicine._id }), 2);
+  });
+
+  it('creates a Kaaliye restock draft, saves a request only on Xaqiiji, and leaves stock unchanged', async () => {
+    const medicine = await Medicine.create({
+      pharmacyId: pharmA.id,
+      name: 'S7 Restock Medicine',
+      strength: '50mg',
+      category: 'Tablet',
+      lowStockThreshold: 5,
+    });
+    const batch = await Batch.create({
+      pharmacyId: pharmA.id,
+      medicineId: medicine._id,
+      batchNo: 'S7-RESTOCK-1',
+      quantity: 3,
+      expiryDate: new Date('2035-01-31T00:00:00.000Z'),
+      status: 'active',
+    });
+
+    let callNum = 0;
+    setGeminiFetch(async () => {
+      callNum += 1;
+      if (callNum === 1) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            candidates: [{ content: { role: 'model', parts: [{
+              functionCall: {
+                id: 'fc_restock_s7',
+                name: 'propose_restock_request',
+                args: { medicineId: String(medicine._id), supplier: 'Keenaha Tijaabo' },
+              },
+            }] } }],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ candidates: [{ content: { role: 'model', parts: [{ text: 'Qabyo ayaan diyaariyey; tirada geli oo Xaqiiji.' }] } }] }),
+      };
+    });
+
+    const chat = await api('/api/agent/chat', {
+      method: 'POST', token: ownerAToken, body: { message: 'Dib u buuxi S7 Restock Medicine' },
+    });
+    setGeminiFetch(null);
+    assert.equal(chat.status, 200);
+    assert.equal(chat.data.drafts.length, 1);
+    const draft = chat.data.drafts[0];
+    assert.equal(draft.kind, 'restock_request');
+    assert.deepEqual(draft.missingFields, ['requestedQuantity']);
+    assert.equal(await RestockRequest.countDocuments({ pharmacyId: pharmA.id }), 0);
+
+    const missing = await api(`/api/agent/proposals/${draft.id}/confirm`, {
+      method: 'POST', token: ownerAToken, body: { confirm: true },
+    });
+    assert.equal(missing.status, 400);
+    assert.equal(missing.data.error, 'MISSING_FIELDS');
+
+    const edited = await api(`/api/agent/proposals/${draft.id}`, {
+      method: 'PATCH', token: ownerAToken,
+      body: { payload: { requestedQuantity: 24, supplier: 'Keenaha Tijaabo' } },
+    });
+    assert.equal(edited.status, 200);
+    assert.deepEqual(edited.data.item.missingFields, []);
+    const confirmed = await api(`/api/agent/proposals/${draft.id}/confirm`, {
+      method: 'POST', token: ownerAToken, body: { confirm: true },
+    });
+    assert.equal(confirmed.status, 200);
+    assert.equal(confirmed.data.kind, 'restock_request');
+    assert.equal(confirmed.data.requestedQuantity, 24);
+    assert.equal(confirmed.data.stockChanged, false);
+    assert.equal((await Batch.findById(batch._id).lean()).quantity, 3);
+
+    const requestsA = await api('/api/restock-requests', { token: ownerAToken });
+    assert.equal(requestsA.data.items.some(item => item.id === confirmed.data.requestId), true);
+    const requestsB = await api('/api/restock-requests', { token: ownerBToken });
+    assert.equal(requestsB.data.items.some(item => item.id === confirmed.data.requestId), false);
   });
 });

@@ -10,6 +10,7 @@ import {
   LogOut,
   AlertTriangle,
   Building2,
+  PackageCheck,
 } from 'lucide-react';
 import { apiRequest, getToken, setToken, getActivePharmacyId, setActivePharmacyId } from './api';
 import { SO } from './so';
@@ -23,6 +24,7 @@ import StaffPage from './pages/StaffPage';
 import AgentPage from './pages/AgentPage';
 import AdminPage from './pages/AdminPage';
 import BranchesPage from './pages/BranchesPage';
+import StockPage from './pages/StockPage';
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -32,6 +34,7 @@ export default function App() {
   const [integrations, setIntegrations] = useState({ emailConfigured: false, geminiConfigured: false });
   const [page, setPage] = useState('dashboard');
   const [batchInitialLevel, setBatchInitialLevel] = useState('');
+  const [agentInitialMessage, setAgentInitialMessage] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
@@ -102,6 +105,11 @@ export default function App() {
     setRefreshKey(k => k + 1);
   }
 
+  function askAgentToRestock(item) {
+    setAgentInitialMessage(`Kaydka ${item.name}${item.strength ? ` ${item.strength}` : ''} waa ${item.availableQuantity} xabbo; xadka digniintu waa ${item.lowStockThreshold}. Ii diyaari qabyo dib-u-buuxin. Ha qiyaasin tirada la codsanayo; i weydii.`);
+    navigate('agent');
+  }
+
   async function refreshAuthContext() {
     const data = await apiRequest('/auth/me');
     setUser(data.user);
@@ -140,6 +148,7 @@ export default function App() {
       { id: 'dashboard', label: SO.nav.dashboard, Icon: LayoutDashboard },
       { id: 'add', label: SO.nav.add, Icon: PlusCircle },
       { id: 'batches', label: SO.nav.batches, Icon: Boxes },
+      { id: 'stock', label: SO.nav.stock, Icon: PackageCheck },
       { id: 'alerts', label: SO.nav.alerts, Icon: Bell },
       { id: 'reports', label: SO.nav.reports, Icon: FileBarChart2 },
       { id: 'agent', label: SO.nav.agent, Icon: Sparkles },
@@ -233,9 +242,10 @@ export default function App() {
                 onChanged={bumpRefresh}
               />
             )}
-            {page === 'alerts' && <AlertsPage user={user} disabled={isUnpaid} onChanged={bumpRefresh} />}
+            {page === 'stock' && <StockPage user={user} disabled={isUnpaid} onChanged={bumpRefresh} onRestockAsk={askAgentToRestock} />}
+            {page === 'alerts' && <AlertsPage user={user} disabled={isUnpaid} onChanged={bumpRefresh} onRestockAsk={askAgentToRestock} />}
             {page === 'reports' && <ReportsPage />}
-            {page === 'agent' && <AgentPage disabled={isUnpaid} onChanged={bumpRefresh} />}
+            {page === 'agent' && <AgentPage disabled={isUnpaid} onChanged={bumpRefresh} initialMessage={agentInitialMessage} onInitialMessageUsed={() => setAgentInitialMessage('')} />}
             {page === 'staff' && user.role === 'owner' && <StaffPage disabled={isUnpaid} />}
             {page === 'branches' && user.role === 'owner' && <BranchesPage disabled={isUnpaid} onCreated={refreshAuthContext} />}
           </>
