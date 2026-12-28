@@ -1048,4 +1048,132 @@ describe('A4-A5: Kaaliye Somali Chat with Mocked Gemini', () => {
     assert.equal(unpaidChat.data.drafts.length, 0);
     setGeminiFetch(null);
   });
+
+  it('preserves role=model, thoughtSignature, and retries transient 503 on full tool round trip', async () => {
+    let callNum = 0;
+    const sig = 'opaque-thought-signature-abc123';
+    setGeminiFetch(async (_url, init) => {
+      callNum += 1;
+      const body = JSON.parse(init.body);
+      if (callNum === 1) {
+        // Simulate Gemini omitting role on candidate content while emitting thoughtSignature + parallel calls.
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            candidates: [{
+              content: {
+                parts: [
+                  {
+                    functionCall: { id: 'fc_p1', name: 'get_expiry_report', args: {} },
+                    thoughtSignature: sig,
+                  },
+                  {
+                    functionCall: { id: 'fc_p2', name: 'list_alerts', args: { unreadOnly: true } },
+                  },
+                ],
+              },
+            }],
+          }),
+        };
+      }
+      // Strictly validate round-trip format matching real Gemini REST API rules:
+      const modelTurn = body.contents[body.contents.length - 2];
+      const fnRespTurn = body.contents[body.contents.length - 1];
+      assert.equal(modelTurn.role, 'model');
+      assert.equal(modelTurn.parts[0].thoughtSignature, sig);
+      assert.equal(modelTurn.parts[0].functionCall.id, 'fc_p1');
+      assert.equal(fnRespTurn.role, 'user');
+      assert.equal(fnRespTurn.parts.length, 2);
+      assert.equal(fnRespTurn.parts[0].functionResponse.id, 'fc_p1');
+      assert.equal(fnRespTurn.parts[1].functionResponse.id, 'fc_p2');
+
+      if (callNum === 2) {
+        // Simulate transient 503 high-demand spike on round 2 -> must retry once and succeed!
+        return {
+          status: 503,
+          ok: false,
+          text: async () => JSON.stringify({ error: { code: 503, message: 'high demand' } }),
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          candidates: [{
+            content: { role: 'model', parts: [{ text: 'Warbixintaada kooban waa diyaar.' }] },
+          }],
+        }),
+      };
+    });
+
+    // Also pass history starting with a stale model message to verify alternation cleanup.
+    const res = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        message: 'warbixin kooban isii',
+        messages: [
+          { role: 'model', text: 'stale greeting' },
+          { role: 'user', text: 'asc' },
+          { role: 'model', text: 'Waaleykum salaam' },
+        ],
+      },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.ok, true);
+    assert.equal(callNum, 3);
+    assert.deepEqual(res.data.toolCalls, ['get_expiry_report', 'list_alerts']);
+    setGeminiFetch(null);
+  });
+
+  it('returns distinct Somali messages for 429 vs 503 vs other API errors', async () => {
+    setGeminiFetch(async () => ({
+      status: 429,
+      ok: false,
+      text: async () => JSON.stringify({ error: { code: 429, message: 'Quota exceeded' } }),
+    }));
+    const r429 = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'warbixin kooban isii' },
+    });
+    assert.equal(r429.data.reason, 'rate_limited');
+    assert.equal(r429.data.status, 429);
+
+    setGeminiFetch(async () => ({
+      status: 503,
+      ok: false,
+      text: async () => JSON.stringify({ error: { code: 503, message: 'UNAVAILABLE' } }),
+    }));
+    const r503 = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'warbixin kooban isii' },
+    });
+    assert.equal(r503.data.reason, 'overloaded');
+    assert.equal(r503.data.status, 503);
+
+    setGeminiFetch(async () => ({
+      status: 400,
+      ok: false,
+      text: async () => JSON.stringify({ error: { code: 400, message: 'Bad request' } }),
+    }));
+    const r400 = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'warbixin kooban isii' },
+    });
+    assert.equal(r400.data.reason, 'api_error');
+    assert.equal(r400.data.status, 400);
+
+    // Every error class must produce a distinct Somali message.
+    assert.notEqual(r429.data.reply, r503.data.reply);
+    assert.notEqual(r429.data.reply, r400.data.reply);
+    assert.notEqual(r503.data.reply, r400.data.reply);
+    assert.ok(r429.data.reply.includes('429'));
+    assert.ok(r503.data.reply.includes('503'));
+    assert.ok(r400.data.reply.includes('400'));
+    setGeminiFetch(null);
+  });
 });

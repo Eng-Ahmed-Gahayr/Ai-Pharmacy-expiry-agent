@@ -15,7 +15,32 @@ function getFetch() {
   return customFetch || globalThis.fetch;
 }
 
-async function callGenerateContent({ contents, systemInstruction, generationConfig, tools, timeoutMs = 15000 }) {
+function redactSecret(text, secret) {
+  const out = String(text || '');
+  return secret ? out.split(secret).join('[REDACTED]') : out;
+}
+
+async function readErrorBody(res, secret) {
+  if (!res || typeof res.text !== 'function') return '';
+  try {
+    return redactSecret(await res.text(), secret);
+  } catch {
+    return '';
+  }
+}
+
+function logGeminiFailure({ status, reason, body, model }) {
+  const snippet = String(body || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+  if (process.env.NODE_ENV !== 'test') {
+    console.error(`[GEMINI ERROR] model=${model} status=${status ?? 'none'} reason=${reason} body=${snippet}`);
+  }
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function callGenerateContent({ contents, systemInstruction, generationConfig, tools, timeoutMs = 30000 }) {
   const cfg = getConfig();
   if (!customFetch && !isGeminiConfigured(cfg)) {
     return { ok: false, reason: 'not_configured', error: 'GEMINI_API_KEY is not configured' };
@@ -33,39 +58,62 @@ async function callGenerateContent({ contents, systemInstruction, generationConf
     body.tools = tools;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await getFetch()(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': cfg.gemini.apiKey,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
+  const maxAttempts = 2; // 1 retry on transient 503 high-demand spikes only.
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await getFetch()(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cfg.gemini.apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
 
-    if (res.status === 429) {
-      return { ok: false, reason: 'rate_limited', status: 429, error: 'Gemini rate limit reached' };
+      if (res.status === 429) {
+        const errText = await readErrorBody(res, cfg.gemini.apiKey);
+        logGeminiFailure({ status: 429, reason: 'rate_limited', body: errText, model: cfg.gemini.model });
+        return { ok: false, reason: 'rate_limited', status: 429, error: 'Gemini rate limit reached' };
+      }
+
+      if (res.status === 503) {
+        const errText = await readErrorBody(res, cfg.gemini.apiKey);
+        logGeminiFailure({ status: 503, reason: 'overloaded', body: errText, model: cfg.gemini.model });
+        if (attempt < maxAttempts) {
+          await sleep(process.env.NODE_ENV === 'test' ? 10 : 800);
+          continue;
+        }
+        return { ok: false, reason: 'overloaded', status: 503, error: 'Gemini model temporarily unavailable (503)' };
+      }
+
+      if (!res.ok) {
+        const errText = await readErrorBody(res, cfg.gemini.apiKey);
+        logGeminiFailure({ status: res.status, reason: 'api_error', body: errText, model: cfg.gemini.model });
+        return { ok: false, reason: 'api_error', status: res.status, error: `Gemini API returned HTTP ${res.status}` };
+      }
+
+      const json = await res.json();
+      const content = json?.candidates?.[0]?.content || null;
+      const parts = Array.isArray(content?.parts) ? content.parts : [];
+      const text = parts.filter(p => typeof p.text === 'string').map(p => p.text).join('');
+      const functionCalls = parts.filter(p => p.functionCall).map(p => p.functionCall);
+      if (!text && functionCalls.length === 0) {
+        logGeminiFailure({ status: res.status, reason: 'empty_response', body: 'no text or functionCall parts', model: cfg.gemini.model });
+        return { ok: false, reason: 'empty_response', status: res.status, error: 'Gemini returned an empty response' };
+      }
+      return { ok: true, text, parts, content, functionCalls, raw: json };
+    } catch (err) {
+      const isTimeout = err?.name === 'AbortError';
+      const reason = isTimeout ? 'timeout' : 'network_error';
+      const msg = isTimeout ? 'Gemini request timed out' : redactSecret(err?.message || 'Gemini request failed', cfg.gemini.apiKey);
+      logGeminiFailure({ status: null, reason, body: msg, model: cfg.gemini.model });
+      return { ok: false, reason, error: msg };
+    } finally {
+      clearTimeout(timer);
     }
-    if (!res.ok) {
-      return { ok: false, reason: 'api_error', status: res.status, error: `Gemini API returned HTTP ${res.status}` };
-    }
-    const json = await res.json();
-    const content = json?.candidates?.[0]?.content || null;
-    const parts = Array.isArray(content?.parts) ? content.parts : [];
-    const text = parts.filter(p => typeof p.text === 'string').map(p => p.text).join('');
-    const functionCalls = parts.filter(p => p.functionCall).map(p => p.functionCall);
-    if (!text && functionCalls.length === 0) {
-      return { ok: false, reason: 'empty_response', error: 'Gemini returned an empty response' };
-    }
-    return { ok: true, text, parts, content, functionCalls, raw: json };
-  } catch (err) {
-    const msg = err?.name === 'AbortError' ? 'Gemini request timed out' : (err?.message || 'Gemini request failed');
-    return { ok: false, reason: 'network_error', error: msg };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -350,7 +398,12 @@ async function runAgentChatTurn({ messages = [], message = '', image = null, exe
   for (const m of messages.slice(-10)) {
     const role = m?.role === 'model' ? 'model' : 'user';
     const text = sanitizeDataText(m?.text || '', 1500);
-    if (text) {
+    if (!text) continue;
+    // Gemini requires alternating turns starting with a user turn.
+    if (contents.length === 0 && role === 'model') continue;
+    if (contents.length > 0 && contents[contents.length - 1].role === role) {
+      contents[contents.length - 1].parts.push({ text });
+    } else {
       contents.push({ role, parts: [{ text }] });
     }
   }
@@ -375,7 +428,11 @@ async function runAgentChatTurn({ messages = [], message = '', image = null, exe
     return { ok: false, reason: 'empty_input', error: 'Message or image is required' };
   }
 
-  contents.push({ role: 'user', parts: userParts });
+  if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
+    contents[contents.length - 1].parts.push(...userParts);
+  } else {
+    contents.push({ role: 'user', parts: userParts });
+  }
 
   const drafts = [];
   const toolCallsUsed = [];
@@ -389,7 +446,7 @@ async function runAgentChatTurn({ messages = [], message = '', image = null, exe
     });
 
     if (!res.ok) {
-      return { ok: false, reason: res.reason, error: res.error, drafts, toolCalls: toolCallsUsed };
+      return { ok: false, reason: res.reason, status: res.status || null, error: res.error, drafts, toolCalls: toolCallsUsed };
     }
 
     if (!res.functionCalls || res.functionCalls.length === 0) {
@@ -401,8 +458,14 @@ async function runAgentChatTurn({ messages = [], message = '', image = null, exe
       };
     }
 
-    // Preserve exact model turn content (including thoughtSignature if emitted by Gemini).
-    contents.push(res.content || { role: 'model', parts: res.parts });
+    // Preserve exact model turn parts verbatim (including thoughtSignature and functionCall.id)
+    // and ensure role is always 'model' per official Gemini REST function calling docs.
+    const modelTurn = {
+      ...(res.content && typeof res.content === 'object' ? res.content : {}),
+      role: 'model',
+      parts: res.content && Array.isArray(res.content.parts) ? res.content.parts : res.parts,
+    };
+    contents.push(modelTurn);
 
     const responseParts = [];
     for (const call of res.functionCalls) {

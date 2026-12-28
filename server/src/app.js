@@ -1330,12 +1330,16 @@ function createApp() {
         if (!result.ok) {
           const fallbackReplies = {
             not_configured: 'Kaaliyaha AI (Gemini) lama habayn. Foomamka caadiga ah ee app-ka way shaqaynayaan.',
-            rate_limited: 'Xadka API-ga AI ayaa la gaadhay. Fadlan waxyar sug — foomamka caadiga ah way shaqaynayaan.',
+            rate_limited: 'Xadka codsiyada AI-ga (429) ayaa la gaadhay. Fadlan waxyar sug oo mar kale isku day — foomamka caadiga ah way shaqaynayaan.',
+            overloaded: 'Adeegga AI-ga (Gemini) hadda wuu mashquulsan yahay (503). Fadlan daqiiqad kadib isku day — foomamka caadiga ah way shaqaynayaan.',
+            timeout: 'Adeegga AI-ga wuu daahay oo waqtigii ayaa ka dhammaaday. Fadlan mar kale isku day — foomamka caadiga ah way shaqaynayaan.',
           };
+          const statusSuffix = result.status ? ` (HTTP ${result.status})` : '';
           return res.json({
             ok: false,
             reason: result.reason,
-            reply: fallbackReplies[result.reason] || 'Kaaliyaha AI hadda wuu fashilmay. Foomamka caadiga ah ee app-ka way shaqaynayaan.',
+            status: result.status || null,
+            reply: fallbackReplies[result.reason] || `Kaaliyaha AI wuu fashilmay${statusSuffix}. Foomamka caadiga ah ee app-ka way shaqaynayaan.`,
             drafts: result.drafts || [],
             toolCalls: result.toolCalls || [],
           });
