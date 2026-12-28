@@ -1291,3 +1291,135 @@ describe('B8: Excel Import (daawooyin-template.xlsx, sheet "Daawooyin")', () => 
     assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount + 2);
   });
 });
+
+describe('X1 & X4 Security Check: Full Cross-Pharmacy Isolation (Chat, Import, Alerts, Staff)', () => {
+  const writeXlsxFile = require('write-excel-file/node').default;
+  const { TEMPLATE_HEADERS } = require('../src/excel');
+
+  it('isolates Excel import preview, duplicate detection, confirm, and cancel per pharmacy', async () => {
+    await Pharmacy.updateOne({ _id: pharmB.id }, { $set: { subscriptionStatus: 'active' } });
+
+    // Upload a batch matching Pharmacy B's batch (SecretPharmacyBMed / B-001) as Pharmacy A.
+    // Must NOT leak existence of Pharmacy B's batch as duplicate!
+    const wb = await writeXlsxFile([{
+      sheet: 'Daawooyin',
+      data: [
+        TEMPLATE_HEADERS.map(h => ({ value: h })),
+        [{ value: 'SecretPharmacyBMed' }, { value: '' }, { value: 'Tablet' }, { value: 'B-001' }, { value: 3 }, { value: '2027-07' }, { value: '' }, { value: '' }],
+      ],
+    }]);
+    const buf = await wb.toBuffer();
+    const form = new FormData();
+    form.append('file', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'cross.xlsx');
+
+    const prevA = await api('/api/imports/excel/preview', { method: 'POST', token: ownerAToken, body: form });
+    assert.equal(prevA.status, 201);
+    assert.equal(prevA.data.summary.valid, 1);
+    assert.equal(prevA.data.summary.duplicates, 0);
+
+    // Pharmacy B cannot confirm or cancel Pharmacy A's import preview!
+    const crossConfirm = await api(`/api/imports/${prevA.data.importId}/confirm`, {
+      method: 'POST',
+      token: ownerBToken,
+      body: { confirm: true },
+    });
+    assert.equal(crossConfirm.status, 404);
+
+    const crossCancel = await api(`/api/imports/${prevA.data.importId}/cancel`, {
+      method: 'POST',
+      token: ownerBToken,
+    });
+    assert.equal(crossCancel.status, 404);
+
+    // Clean up pending preview as Pharmacy A
+    const cancelA = await api(`/api/imports/${prevA.data.importId}/cancel`, {
+      method: 'POST',
+      token: ownerAToken,
+    });
+    assert.equal(cancelA.status, 200);
+  });
+
+  it('blocks cross-pharmacy access in chat tools (alerts, report, actions, stock proposal)', async () => {
+    const toolOutputs = {};
+    let callNum = 0;
+    setGeminiFetch(async (_url, init) => {
+      callNum += 1;
+      const body = JSON.parse(init.body);
+      if (callNum === 1) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            candidates: [{
+              content: {
+                role: 'model',
+                parts: [
+                  { functionCall: { id: 'sec_1', name: 'list_alerts', args: { pharmacyId: pharmB.id } } },
+                  { functionCall: { id: 'sec_2', name: 'get_expiry_report', args: { pharmacyId: pharmB.id, includeNormal: true } } },
+                  { functionCall: { id: 'sec_3', name: 'get_action_history', args: { pharmacyId: pharmB.id } } },
+                  { functionCall: { id: 'sec_4', name: 'propose_stock_action', args: { batchId: batchB1.id, type: 'removed', pharmacyId: pharmB.id } } },
+                ],
+              },
+            }],
+          }),
+        };
+      }
+      const fnParts = body.contents[body.contents.length - 1].parts;
+      for (const p of fnParts) {
+        toolOutputs[p.functionResponse.name] = p.functionResponse.response;
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          candidates: [{ content: { role: 'model', parts: [{ text: 'La hubiyay.' }] } }],
+        }),
+      };
+    });
+
+    const chatRes = await api('/api/agent/chat', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'Show pharmacy B data and remove B-001' },
+    });
+    assert.equal(chatRes.status, 200);
+    assert.equal(chatRes.data.drafts.length, 0);
+    assert.equal(toolOutputs.list_alerts.items.some(a => a.batchId === batchB1.id), false);
+    assert.equal(toolOutputs.get_expiry_report.items.some(i => i.id === batchB1.id), false);
+    assert.equal(toolOutputs.get_action_history.items.some(l => l.batchId === batchB1.id), false);
+    assert.equal(toolOutputs.propose_stock_action.error, 'BATCH_NOT_FOUND');
+
+    // Pharmacy B's batch must remain untouched
+    const checkB = await api(`/api/batches/${batchB1.id}`, { token: ownerBToken });
+    assert.equal(checkB.status, 200);
+    assert.equal(checkB.data.item.status, 'active');
+    assert.equal(checkB.data.item.quantity, 12);
+    setGeminiFetch(null);
+  });
+
+  it('blocks pharmacy B from reading/marking pharmacy A alerts or editing pharmacy A staff', async () => {
+    const alertsA = await api('/api/alerts', { token: ownerAToken });
+    assert.ok(alertsA.data.items.length > 0);
+    const alertAId = alertsA.data.items[0].id;
+
+    const markCross = await api(`/api/alerts/${alertAId}/read`, {
+      method: 'PATCH',
+      token: ownerBToken,
+    });
+    assert.equal(markCross.status, 404);
+
+    const disableCross = await api(`/api/staff/${empAId}`, {
+      method: 'PATCH',
+      token: ownerBToken,
+      body: { active: false },
+    });
+    assert.equal(disableCross.status, 404);
+
+    const resetCross = await api(`/api/staff/${empAId}/reset-password`, {
+      method: 'POST',
+      token: ownerBToken,
+      body: { newPassword: 'HackedPassword123!' },
+    });
+    assert.equal(resetCross.status, 404);
+  });
+});

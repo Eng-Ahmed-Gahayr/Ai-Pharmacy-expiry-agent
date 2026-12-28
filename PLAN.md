@@ -58,7 +58,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [ ] T3 Pilot with 1-2 pharmacies for 2 weeks
 
 ## 5. Security (build in from B1, verify before the pilot)
-- [x] X1 Test that pharmacy A cannot read or change pharmacy B
+- [x] X1 Test that pharmacy A cannot read or change pharmacy B (including chat and Excel import)
 - [x] X2 Login rate limit, input validation, security headers, CORS
 - [ ] X3 HTTPS, secrets in .env, npm audit clean
 - [x] X4 The agent cannot choose pharmacyId; text from records is treated as data, not instructions
