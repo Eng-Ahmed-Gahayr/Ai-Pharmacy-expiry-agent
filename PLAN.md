@@ -44,6 +44,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] F2 Add batch (phone, under one minute)
 - [x] F3 Batch list and dashboard; expired stock flagged and hidden from available stock
 - [x] F4 Alerts screen
+- [x] F5 Fixed-height mobile-first Kaaliye chat panel (internal scroll, pinned input, smart auto-scroll)
 - [x] R1 Reports with filters, value at risk, count of missing prices
 - [x] A1 Agent tools (read only): expiring batches, action history, report
 - [x] A2 Daily Somali summary (Gemini API: `GEMINI_API_KEY`, `GEMINI_MODEL` default `gemini-3.5-flash-lite`; check official docs before writing the call); normal alerts still go out if the LLM fails or hits rate limits

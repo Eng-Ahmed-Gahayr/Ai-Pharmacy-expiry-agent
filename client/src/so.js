@@ -280,6 +280,9 @@ export const SO = {
     proposalConfirmed: 'Tallaabada waa la fuliyay oo ActionLog waa lagu qoray.',
     proposalCancelled: 'Soo jeedinta waa la joojiyay.',
     // A4/A5 Chat
+    chatTab: 'Wada-sheekaysi',
+    toolsTab: 'Qabyo / Qalab',
+    scrollDown: 'Hoos u deg',
     chatTitle: 'Wada-sheekaysiga Kaaliyaha',
     chatPlaceholder: 'Qor su\'aal ama amar (tusaale: Maxaa dhacaya bishan? ama Ku dar Amoxicillin...)',
     chatSend: 'Dir',

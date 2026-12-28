@@ -101,9 +101,11 @@ export default function App() {
       ...(user.role === 'owner' ? [{ id: 'staff', label: SO.nav.staff, Icon: Users }] : []),
     ];
 
+  const isAgentPage = !isAdmin && page === 'agent';
+
   return (
-    <div className="min-h-screen bg-canvas text-ink pb-24 sm:pb-8">
-      <header className="bg-primary text-white sticky top-0 z-40 shadow-sm print:hidden">
+    <div className={isAgentPage ? 'h-[100dvh] flex flex-col overflow-hidden bg-canvas text-ink' : 'min-h-screen bg-canvas text-ink pb-24 sm:pb-8'}>
+      <header className={`bg-primary text-white z-40 shadow-sm print:hidden ${isAgentPage ? 'shrink-0' : 'sticky top-0'}`}>
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h1 className="font-bold text-base sm:text-lg truncate">{SO.appName}</h1>
@@ -141,7 +143,7 @@ export default function App() {
         )}
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-4 space-y-4">
+      <main className={isAgentPage ? 'flex-1 min-h-0 w-full max-w-5xl mx-auto px-3 py-2 flex flex-col overflow-hidden' : 'max-w-5xl mx-auto px-4 py-4 space-y-4'}>
         {isUnpaid && (
           <div role="alert" className="rounded-xl bg-amber-100 border border-amber-400 text-amber-950 p-3.5 text-sm">
             <div className="font-bold flex items-center gap-2">
@@ -182,7 +184,7 @@ export default function App() {
 
       {/* Mobile bottom navigation bar */}
       {navItems.length > 0 && (
-        <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-card border-t border-slate-200 flex overflow-x-auto print:hidden">
+        <nav className={`sm:hidden z-40 bg-card border-t border-slate-200 flex overflow-x-auto print:hidden ${isAgentPage ? 'shrink-0' : 'fixed bottom-0 inset-x-0'}`}>
           {navItems.map(({ id, label, Icon }) => (
             <button
               key={id}
