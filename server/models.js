@@ -27,8 +27,13 @@ const medicine = new Schema({
   name: text,
   strength: { type: String, trim: true, default: '' },
   category: text,
+  barcode: { type: String, trim: true, default: '' },
 }, opts);
 medicine.index({ pharmacyId: 1, name: 1, strength: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
+medicine.index(
+  { pharmacyId: 1, barcode: 1 },
+  { unique: true, partialFilterExpression: { barcode: { $type: 'string', $gt: '' } } }
+);
 
 const batch = new Schema({
   pharmacyId: ref('Pharmacy'),

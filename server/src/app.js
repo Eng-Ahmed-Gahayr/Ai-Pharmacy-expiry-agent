@@ -32,6 +32,7 @@ const { errorHandler } = require('./errors');
 const { runExpiryJob, checkJobWarning } = require('./jobs');
 const { generateSomaliSummary, scanMedicineImage, scanInvoiceImage, explainDailyPriorities, runAgentChatTurn, sanitizeDataText } = require('./gemini');
 const { buildTemplateWorkbook, parseExcelForPreview, batchKey } = require('./excel');
+const { parseBarcodeScan } = require('./barcode');
 const {
   enrichBatch,
   getEnrichedBatches,
@@ -543,6 +544,35 @@ function createApp() {
           strength: med.strength,
           category: med.category,
         },
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Barcode lookup is read-only and searches only medicines owned by the verified pharmacy.
+  app.post('/api/medicines/barcode-lookup', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const scan = parseBarcodeScan(req.body?.barcode, req.body?.format);
+      if (!scan.ok) {
+        return res.status(400).json({ error: scan.error, message: 'A valid barcode is required' });
+      }
+
+      const med = await Medicine.findOne({
+        pharmacyId: req.user.pharmacyId,
+        barcode: scan.barcode,
+      }).lean();
+      return res.json({
+        barcode: scan.barcode,
+        isGs1DataMatrix: scan.isGs1DataMatrix,
+        batchNo: scan.batchNo,
+        expiryDate: scan.expiryDate,
+        medicine: med ? {
+          id: String(med._id),
+          name: med.name,
+          strength: med.strength || '',
+          category: med.category,
+        } : null,
       });
     } catch (err) {
       return next(err);

@@ -376,6 +376,118 @@ describe('B3-B4 & T1: Medicines, Batches, Expiry Edge Cases, Actions', () => {
     batchB1 = bRes.data.item;
   });
 
+  it('looks up only this pharmacy and saves scanned GTIN with the medicine after batch confirmation', async () => {
+    const unauth = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      body: { barcode: '00012345678905', format: 'EAN_13' },
+    });
+    assert.equal(unauth.status, 401);
+
+    const knownGtin = '00012345678905';
+    const knownMedicine = await Medicine.create({
+      pharmacyId: pharmA.id,
+      name: 'KnownGS1Medicine',
+      strength: '250mg',
+      category: 'Kabsul (Capsule)',
+      barcode: knownGtin,
+    });
+    const otherPharmacyGtin = '00012345678912';
+    await Medicine.create({
+      pharmacyId: pharmB.id,
+      name: 'PrivateOtherPharmacyMedicine',
+      strength: '10mg',
+      category: 'Kiniini (Tablet)',
+      barcode: otherPharmacyGtin,
+    });
+
+    const known = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        barcode: `\u001d01${knownGtin}1727020010LOT-A`,
+        format: 'DATA_MATRIX',
+        pharmacyId: pharmB.id,
+      },
+    });
+    assert.equal(known.status, 200);
+    assert.equal(known.data.medicine.id, String(knownMedicine._id));
+    assert.equal(known.data.medicine.name, 'KnownGS1Medicine');
+    assert.equal(known.data.medicine.category, 'Kabsul (Capsule)');
+    assert.equal(known.data.medicine.strength, '250mg');
+    assert.equal(known.data.batchNo, 'LOT-A');
+    assert.equal(known.data.expiryDate, '2027-02-28'); // GS1 day 00 means last day of month.
+
+    const crossPharmacy = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { barcode: otherPharmacyGtin, format: 'EAN_13' },
+    });
+    assert.equal(crossPharmacy.status, 200);
+    assert.equal(crossPharmacy.data.medicine, null);
+
+    const newGtin = '00099999999999';
+    const beforeCount = await Medicine.countDocuments({ pharmacyId: pharmA.id });
+    const unknown = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        barcode: `\u001d01${newGtin}1728020010LOT-B`,
+        format: 'DATA_MATRIX',
+      },
+    });
+    assert.equal(unknown.status, 200);
+    assert.equal(unknown.data.medicine, null);
+    assert.equal(unknown.data.barcode, newGtin);
+    assert.equal(unknown.data.batchNo, 'LOT-B');
+    assert.equal(unknown.data.expiryDate, '2028-02-29');
+    assert.equal(await Medicine.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
+
+    const saved = await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'NewGS1Medicine',
+        strength: '500mg',
+        category: 'Kiniini (Tablet)',
+        barcode: unknown.data.barcode,
+        batchNo: unknown.data.batchNo,
+        quantity: 7,
+        expiryDate: unknown.data.expiryDate,
+      },
+    });
+    assert.equal(saved.status, 201);
+    const storedMedicine = await Medicine.findOne({ pharmacyId: pharmA.id, barcode: newGtin }).lean();
+    assert.ok(storedMedicine);
+    assert.equal(storedMedicine.name, 'NewGS1Medicine');
+
+    const laterScan = await api('/api/medicines/barcode-lookup', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        barcode: `\u001d01${newGtin}1729060010LOT-C`,
+        format: 'DATA_MATRIX',
+      },
+    });
+    assert.equal(laterScan.data.medicine.name, 'NewGS1Medicine');
+    assert.equal(laterScan.data.batchNo, 'LOT-C');
+    assert.equal(laterScan.data.expiryDate, '2029-06-30');
+
+    const conflict = await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'WrongMedicine',
+        category: 'Kiniini (Tablet)',
+        barcode: newGtin,
+        batchNo: 'LOT-D',
+        quantity: 1,
+        expiryDate: '2029-06',
+      },
+    });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.data.error, 'BARCODE_CONFLICT');
+  });
+
   it('requires confirm: true for stock actions and records ActionLog', async () => {
     const unconfirmed = await api(`/api/batches/${batchA1.id}/actions`, {
       method: 'POST',

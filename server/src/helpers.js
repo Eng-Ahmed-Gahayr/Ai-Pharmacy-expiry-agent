@@ -85,6 +85,7 @@ function validateRegisterInput(input = {}) {
   const category = String(input.category || '').trim();
   const strength = String(input.strength || '').trim();
   const batchNo = String(input.batchNo || '').trim().toUpperCase();
+  const barcode = typeof input.barcode === 'string' ? input.barcode.trim() : '';
   const supplier = String(input.supplier || '').trim();
   const expiryRaw = String(input.expiryDate || '').trim();
   const expiryDate = expiryRaw ? parseExpiry(expiryRaw) : null;
@@ -124,6 +125,7 @@ function validateRegisterInput(input = {}) {
       strength,
       category,
       batchNo,
+      barcode,
       quantity,
       expiryDate: normalizedExpiry,
       resolvedExpiryDate: expiryDate ? formatUtcDate(expiryDate) : '',
@@ -133,16 +135,20 @@ function validateRegisterInput(input = {}) {
     expiryDate,
     missingFields,
     priceError,
+    barcodeError: barcode.length > 128 || /[\u0000-\u001f\u007f]/.test(barcode),
   };
 }
 
 // Shared batch registration logic reused by POST /api/batches and confirmed A5 chat drafts.
 async function createBatchRecord({ pharmacyId, pharmacy, userId, input, source = 'user', logAction = false }) {
   const checked = validateRegisterInput(input);
-  const { draft, expiryDate, priceError } = checked;
+  const { draft, expiryDate, priceError, barcodeError } = checked;
 
   if (priceError) {
     return { ok: false, status: 400, error: 'VALIDATION_ERROR', message: 'Purchase price must be 0 or greater' };
+  }
+  if (barcodeError) {
+    return { ok: false, status: 400, error: 'INVALID_BARCODE', message: 'Barcode is invalid' };
   }
   if (!draft.medicineName || !draft.category || !draft.batchNo) {
     return {
@@ -169,11 +175,30 @@ async function createBatchRecord({ pharmacyId, pharmacy, userId, input, source =
     };
   }
 
+  const medByBarcode = draft.barcode
+    ? await Medicine.findOne({ pharmacyId, barcode: draft.barcode })
+    : null;
   let med = await Medicine.findOne({
     pharmacyId,
     name: draft.medicineName,
     strength: draft.strength,
   }).collation({ locale: 'en', strength: 2 });
+
+  if (medByBarcode) {
+    if (med && String(med._id) !== String(medByBarcode._id)) {
+      return { ok: false, status: 409, error: 'BARCODE_CONFLICT', message: 'Barcode is already linked to another medicine' };
+    }
+    const sameName = medByBarcode.name.toLocaleLowerCase() === draft.medicineName.toLocaleLowerCase();
+    const sameStrength = (medByBarcode.strength || '').toLocaleLowerCase() === draft.strength.toLocaleLowerCase();
+    if (!sameName || !sameStrength || medByBarcode.category !== draft.category) {
+      return { ok: false, status: 409, error: 'BARCODE_CONFLICT', message: 'Barcode is already linked to another medicine' };
+    }
+    med = medByBarcode;
+  }
+
+  if (med && draft.barcode && med.barcode && med.barcode !== draft.barcode) {
+    return { ok: false, status: 409, error: 'BARCODE_CONFLICT', message: 'Medicine already has a different barcode' };
+  }
 
   if (!med) {
     med = await Medicine.create({
@@ -181,7 +206,11 @@ async function createBatchRecord({ pharmacyId, pharmacy, userId, input, source =
       name: draft.medicineName, // stored exactly as entered
       strength: draft.strength,
       category: draft.category,
+      ...(draft.barcode ? { barcode: draft.barcode } : {}),
     });
+  } else if (draft.barcode && !med.barcode) {
+    med.barcode = draft.barcode;
+    await med.save();
   }
 
   const batch = await Batch.create({

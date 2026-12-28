@@ -55,6 +55,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] A6 "Maxaan maanta qabtaa?" daily priority ranking by code (days left + value); AI explains sell first / contact supplier / remove; expired never suggested for sale
 - [x] S1 Photo scan; user confirms before saving, unclear fields stay empty
 - [x] S2 Invoice photo multi-item extraction into editable preview; missing batch/expiry stays empty; saves only on `Xaqiiji`
+- [x] S3 Barcode intake with pharmacy-only medicine lookup, GS1 DataMatrix batch/expiry, editable draft, and save on `Xaqiiji`
 
 ## 4. Testing (also after every task above)
 - [x] T1 API tests: validation, duplicates, dates around midnight

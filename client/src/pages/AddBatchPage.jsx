@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Camera, Save, CheckCircle2, FileSpreadsheet, Upload, Download, XCircle } from 'lucide-react';
 import { apiRequest, downloadFile } from '../api';
 import { SO } from '../so';
@@ -25,6 +25,14 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
   const [expiryDate, setExpiryDate] = useState('');
   const [supplier, setSupplier] = useState('');
   const [purchasePrice, setPurchasePrice] = useState('');
+  const [barcode, setBarcode] = useState('');
+  const [barcodeScanOpen, setBarcodeScanOpen] = useState(false);
+  const [barcodeBusy, setBarcodeBusy] = useState(false);
+  const [barcodeMsg, setBarcodeMsg] = useState('');
+  const [barcodeErr, setBarcodeErr] = useState('');
+  const videoRef = useRef(null);
+  const scannerControlsRef = useRef(null);
+  const barcodeHandledRef = useRef(false);
 
   const [scanning, setScanning] = useState(false);
   const [scanMsg, setScanMsg] = useState('');
@@ -48,6 +56,107 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
   const resolvedPreview = previewExpiry(expiryDate);
   const isCustomCategory = categorySelect === 'Kale';
   const finalCategory = isCustomCategory ? customCategory.trim() : categorySelect;
+
+  useEffect(() => {
+    if (!barcodeScanOpen) return undefined;
+
+    let active = true;
+    let reader = null;
+    barcodeHandledRef.current = false;
+
+    async function startReader() {
+      try {
+        const [{ BrowserMultiFormatReader }, { BarcodeFormat }] = await Promise.all([
+          import('@zxing/browser'),
+          import('@zxing/library'),
+        ]);
+        if (!active) return;
+
+        reader = new BrowserMultiFormatReader();
+        reader.possibleFormats = [
+          BarcodeFormat.EAN_13,
+          BarcodeFormat.EAN_8,
+          BarcodeFormat.UPC_A,
+          BarcodeFormat.UPC_E,
+          BarcodeFormat.CODE_128,
+          BarcodeFormat.CODE_39,
+          BarcodeFormat.DATA_MATRIX,
+        ];
+
+        const controls = await reader.decodeFromVideoDevice(undefined, videoRef.current, (result, _error, activeControls) => {
+          if (!result || barcodeHandledRef.current) return;
+          barcodeHandledRef.current = true;
+          activeControls.stop();
+          scannerControlsRef.current = null;
+          setBarcodeScanOpen(false);
+          handleBarcodeResult(result.getText(), BarcodeFormat[result.getBarcodeFormat()]);
+        });
+        if (active) scannerControlsRef.current = controls;
+        else controls.stop();
+      } catch {
+        if (!active) return;
+        setBarcodeErr(SO.addBatch.barcode.cameraFailed);
+        setBarcodeScanOpen(false);
+      }
+    }
+
+    startReader();
+
+    return () => {
+      active = false;
+      scannerControlsRef.current?.stop();
+      scannerControlsRef.current = null;
+      reader?.reset();
+    };
+  }, [barcodeScanOpen]);
+
+  async function handleBarcodeResult(rawBarcode, format) {
+    setBarcodeBusy(true);
+    setBarcodeErr('');
+    setBarcodeMsg('');
+    setError('');
+    try {
+      const result = await apiRequest('/medicines/barcode-lookup', {
+        method: 'POST',
+        body: { barcode: rawBarcode, format },
+      });
+      setBarcode(result.barcode);
+      setBatchNo(result.batchNo || '');
+      setExpiryDate(result.expiryDate || '');
+      setQuantity('');
+      setSupplier('');
+      setPurchasePrice('');
+
+      if (result.medicine) {
+        setMedicineName(result.medicine.name);
+        setStrength(result.medicine.strength || '');
+        if (SO.addBatch.categories.includes(result.medicine.category)) {
+          setCategorySelect(result.medicine.category);
+          setCustomCategory('');
+        } else {
+          setCategorySelect('Kale');
+          setCustomCategory(result.medicine.category);
+        }
+        setBarcodeMsg(SO.addBatch.barcode.found);
+      } else {
+        setMedicineName('');
+        setStrength('');
+        setCategorySelect('');
+        setCustomCategory('');
+        setBarcodeMsg(SO.addBatch.barcode.unknown);
+      }
+    } catch {
+      setBarcodeErr(SO.addBatch.barcode.lookupFailed);
+    } finally {
+      setBarcodeBusy(false);
+    }
+  }
+
+  function stopBarcodeScan() {
+    scannerControlsRef.current?.stop();
+    scannerControlsRef.current = null;
+    setBarcodeScanOpen(false);
+  }
 
   async function handleScanFile(e) {
     const file = e.target.files?.[0];
@@ -100,6 +209,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           medicineName: medicineName.trim(),
           strength: strength.trim(),
           category: finalCategory,
+          barcode: barcode || undefined,
           batchNo: batchNo.trim().toUpperCase(),
           quantity: Number(quantity),
           expiryDate: expiryDate.trim(),
@@ -115,10 +225,13 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       setExpiryDate('');
       setSupplier('');
       setPurchasePrice('');
+      setBarcode('');
+      setBarcodeMsg('');
       setScanMsg('');
       if (onSaved) onSaved();
     } catch (err) {
-      if (err.status === 409) setError(SO.addBatch.duplicate);
+      if (err.code === 'BARCODE_CONFLICT') setError(SO.addBatch.barcode.conflict);
+      else if (err.status === 409) setError(SO.addBatch.duplicate);
       else if (err.code === 'INVALID_EXPIRY') setError(SO.addBatch.invalidExpiry);
       else setError(err.message || SO.genericError);
     } finally {
@@ -338,6 +451,49 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
         {scanMsg && <p className="text-xs text-muted">{scanMsg}</p>}
       </div>
 
+      <div className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
+        <div>
+          <h3 className="font-bold text-base">{SO.addBatch.barcode.title}</h3>
+          <p className="text-xs text-muted mt-0.5">{SO.addBatch.barcode.subtitle}</p>
+        </div>
+        <button
+          type="button"
+          disabled={disabled || barcodeBusy || barcodeScanOpen}
+          onClick={() => {
+            setBarcodeErr('');
+            setBarcodeMsg('');
+            setBarcodeScanOpen(true);
+          }}
+          className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 text-primary font-semibold py-3 disabled:opacity-50"
+        >
+          <Camera className="h-5 w-5" aria-hidden="true" />
+          <span>{barcodeBusy ? SO.addBatch.barcode.lookupBusy : SO.addBatch.barcode.button}</span>
+        </button>
+        {barcode && (
+          <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-sm">
+            <span className="font-semibold">{SO.addBatch.barcode.scanned}: </span>
+            <code className="break-all">{barcode}</code>
+          </div>
+        )}
+        {barcodeMsg && <p role="status" className="text-xs text-muted">{barcodeMsg}</p>}
+        {barcodeErr && <p role="alert" className="text-xs text-red-700">{barcodeErr}</p>}
+        {barcodeScanOpen && (
+          <div className="fixed inset-0 z-50 bg-slate-950/80 p-4 flex items-center justify-center" role="dialog" aria-modal="true" aria-label={SO.addBatch.barcode.title}>
+            <div className="w-full max-w-lg rounded-2xl bg-card p-4 space-y-3">
+              <p className="font-semibold">{SO.addBatch.barcode.cameraHint}</p>
+              <video ref={videoRef} autoPlay muted playsInline className="w-full max-h-[60vh] rounded-xl bg-black object-contain" />
+              <button
+                type="button"
+                onClick={stopBarcodeScan}
+                className="w-full rounded-xl border border-slate-300 bg-white py-3 font-semibold"
+              >
+                {SO.addBatch.barcode.cancel}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
       <form onSubmit={handleSubmit} className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-4">
         {error && (
           <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 p-3 text-sm font-medium">
@@ -373,11 +529,13 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
               {SO.addBatch.category} <span className="text-expired">*</span>
             </label>
             <select
+              required
               disabled={disabled}
               value={categorySelect}
               onChange={e => setCategorySelect(e.target.value)}
               className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base bg-white"
             >
+              <option value="" disabled>{SO.addBatch.categoryChoose}</option>
               {SO.addBatch.categories.map(c => (
                 <option key={c} value={c}>{c === 'Kale' ? SO.addBatch.categoryOther : c}</option>
               ))}
@@ -500,7 +658,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-base py-3.5 disabled:opacity-50"
         >
           <Save className="h-5 w-5" aria-hidden="true" />
-          <span>{saving ? SO.saving : SO.addBatch.submit}</span>
+          <span>{saving ? SO.saving : barcode ? SO.addBatch.barcode.confirm : SO.addBatch.submit}</span>
         </button>
       </form>
 
