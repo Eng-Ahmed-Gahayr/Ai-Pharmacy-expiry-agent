@@ -48,9 +48,18 @@ ADMIN_PASSWORD=<eray-sir-ah-oo-xooggan-ugu-yaraan-8-xaraf>
 
 Meelaha ikhtiyaariga ah (barnaamijku way la'aan wuu shaqaynayaa):
 - **Iimaylka (SMTP):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`. Haddii la baneeyo, app-ku wuxuu muujinayaa **"Lama habayn"** digniinaha dashboard-kuna way shaqaynayaan.
-- **Gemini AI:** `GEMINI_API_KEY` iyo `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`). Haddii la baneeyo, soo koobista maalinlaha ah iyo sawir-akhrisku waxay muujinayaan **"Lama habayn"** mana jabiyaan digniinaha caadiga ah.
+- **Gemini AI:** `GEMINI_API_KEY` iyo `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`). Haddii la baneeyo, soo koobista maalinlaha ah, sawir-akhriska, iyo Kaaliye chat waxay muujinayaan **"Lama habayn"** mana jabiyaan digniinaha ama foomamka caadiga ah. Haddii xadka codsiyada (`429`) ama mashquul (`503`) uu dhaco, Kaaliye wuxuu soo bandhigayaa fariimo Soomaali ah oo kala duwan.
 
 **Waligaa `.env` ha gelin Git.** Way ku jirtaa `.gitignore`.
+
+---
+
+## 2b. Astaamaha Cusub (Kaaliye, Excel, WhatsApp)
+
+- **Kaaliye Chat (`A4` / `A5`):** Wuxuu ku jawaabaa Af-Soomaali gaaban (ugu badnaan **5 sadar**), wuxuuna xogta ka soo qaataa qalabka akhriska ee farmashigaaga oo kaliya. Diiwaangelinta batch-yada iyo beddelka tirada/saarista wuxuu u soo jeediyaa **kaadh qabyo ah** (`Xaqiiji` / `Beddel` / `Ka noqo`). Waxba lama kaydiyo ilaa aad gujiso **`Xaqiiji`**. Lama maamuli karo isticmaalayaasha, erayada sirta ah, ama tirtirista xogta.
+- **Soo dejinta Excel (`B8`):** Ka soo deji `daawooyin-template.xlsx` (bogga **Ku dar**) ama ka fur galka mashruuca. Geli xogta sheet-ka **`Daawooyin`**. Taariikhda bil-kaliya (`YYYY-MM`) waxay noqotaa maalinta ugu dambeysa ee bishaas. Marka hore waxaa la muujiyaa **preview** iyo kuwa nuqulka ah (duplicates), waxbana lama kaydiyo ilaa aad gujiso **`Xaqiiji soo dejinta`**.
+- **WhatsApp (`B7`):** Bogga **Digniinaha** wuxuu leeyahay badhanka **`U dir WhatsApp`** (`wa.me` link) oo digniinta ku fura WhatsApp — adigaa doorta qofka aad u dirayso oo dira.
+- **Noocyada dawooyinka:** Waxaa la isticmaalaa `Boomaato / Kareem (Cream)` (halkii `Boorso / Kareem`).
 
 Samee akoonka maamulaha ugu horreeya (`admin`):
 ```bash
@@ -133,6 +142,6 @@ Marka hore mar walba ku tijaabi kayd cusub (`pharmacy_restore_test`) si aadan xo
 1. Deji server Linux/VPS ama kombuyuutar go'an oo leh **HTTPS** (tusaale: Nginx ama Caddy reverse proxy oo ku haga `127.0.0.1:4000` kuna adeega `client/dist`).
 2. Deji `NODE_ENV=production`, `JWT_SECRET` xooggan, `CLIENT_ORIGIN=https://your-domain.com`, iyo `MONGODB_URI`.
 3. Xidhiidhka database-ka (`27017`) ku koob `127.0.0.1` — **waligaa** ha u furin internet-ka.
-4. Bil walba cusboonaysii dependencies (`npm audit`, kadibna orod `npm --prefix server test` iyo `npm --prefix client run build`).
+4. Bil walba cusboonaysii dependencies (`npm audit`, kadibna orod `npm --prefix server test` iyo `npm --prefix client run build`). Hadda `server` iyo `client` labaduba waxay ku jiraan `found 0 vulnerabilities` (`--omit=dev`).
 5. Deji kaydinta maalinlaha ah ee `mongodump` meel ka baxsan server-ka (off-site).
 6. Haddii farmashi aanu lacagta bixin, maamulku (`admin`) wuxuu u beddeli karaa `subscriptionStatus = unpaid` — akoonku wuxuu noqdaa **akhris kaliya**, xogtana waa la ilaaliyaa.
