@@ -81,7 +81,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] X5 QA matrix: multi-branch & multi-pharmacy isolation, employee branch lock, branch limit, and unpaid read-only enforced on server
 
 ## 6. Maintenance
-- [ ] M1 Daily database backup using `mongodump` (steps in README) and one tested restore
+- [x] M1 Daily database backup using `mongodump` (steps in README) and one tested restore
 - [x] M2 Error log, and a warning if the daily job did not run
 - [x] M3 Monthly dependency updates, then run tests
 - [x] M4 Subscription status: unpaid = read only, data kept

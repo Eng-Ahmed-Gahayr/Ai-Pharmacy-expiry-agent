@@ -150,6 +150,23 @@ const errorLog = new Schema({
   meta: { type: Schema.Types.Mixed },
 }, opts);
 
+const backupRun = new Schema({
+  startedAt: { type: Date, required: true },
+  finishedAt: Date,
+  status: { type: String, enum: ['running', 'success', 'failed'], default: 'running' },
+  fileName: { type: String, default: '' },
+  sizeBytes: { type: Number, default: 0 },
+  copiedTo: { type: String, default: '' },
+  copyStatus: {
+    type: String,
+    enum: ['copied', 'not_configured', 'failed'],
+    default: 'not_configured',
+  },
+  prunedCount: { type: Number, default: 0 },
+  error: { type: String, default: '' },
+}, opts);
+backupRun.index({ status: 1, finishedAt: -1 });
+
 const dailySummary = new Schema({
   pharmacyId: ref('Pharmacy'),
   dateKey: { type: String, required: true },
@@ -217,6 +234,7 @@ module.exports = {
   RestockRequest: model('RestockRequest', restockRequest),
   ActionLog: model('ActionLog', actionLog),
   JobRun: model('JobRun', jobRun),
+  BackupRun: model('BackupRun', backupRun),
   ErrorLog: model('ErrorLog', errorLog),
   DailySummary: model('DailySummary', dailySummary),
   AgentProposal: model('AgentProposal', agentProposal),

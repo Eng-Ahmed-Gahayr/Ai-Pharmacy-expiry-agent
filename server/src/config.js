@@ -46,6 +46,14 @@ function getConfig() {
   const loginRateLimitMax = Number(process.env.LOGIN_RATE_LIMIT_MAX || 10);
   const loginRateLimitWindowMs = Number(process.env.LOGIN_RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000);
 
+  const backup = {
+    dir: process.env.BACKUP_DIR ? path.resolve(process.env.BACKUP_DIR) : path.resolve(__dirname, '../../backups'),
+    copyDir: String(process.env.BACKUP_COPY_DIR || '').trim(),
+    password: String(process.env.BACKUP_PASSWORD || ''),
+    retention: Math.max(1, Number.parseInt(process.env.BACKUP_RETENTION || '14', 10) || 14),
+    warnDays: Math.max(1, Number.parseInt(process.env.BACKUP_WARN_DAYS || '2', 10) || 2),
+  };
+
   return {
     port,
     nodeEnv,
@@ -61,6 +69,7 @@ function getConfig() {
     dailyJobHour,
     loginRateLimitMax,
     loginRateLimitWindowMs,
+    backup,
   };
 }
 

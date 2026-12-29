@@ -15,6 +15,7 @@ const {
   RestockRequest,
   ActionLog,
   JobRun,
+  BackupRun,
   ErrorLog,
   DailySummary,
   AgentProposal,
@@ -33,6 +34,7 @@ const {
 } = require('./auth');
 const { errorHandler } = require('./errors');
 const { runExpiryJob, checkJobWarning } = require('./jobs');
+const { checkBackupWarning } = require('./backupUtils');
 const { generateSomaliSummary, scanMedicineImage, scanInvoiceImage, explainDailyPriorities, runAgentChatTurn, sanitizeDataText } = require('./gemini');
 const { buildTemplateWorkbook, parseExcelForPreview, batchKey } = require('./excel');
 const { parseBarcodeScan } = require('./barcode');
@@ -143,6 +145,7 @@ function createApp() {
     try {
       const dbOk = mongoose.connection.readyState === 1;
       const jobWarning = dbOk ? await checkJobWarning() : { warning: true, reason: 'db_disconnected' };
+      const backupWarning = dbOk ? await checkBackupWarning() : { warning: true, reason: 'db_disconnected' };
       return res.json({
         ok: dbOk,
         db: dbOk ? 'connected' : 'disconnected',
@@ -151,6 +154,12 @@ function createApp() {
         llmConfigured: isLlmConfigured(cfg),
         llmProvider: cfg.llmProvider,
         jobWarning,
+        backupWarning: {
+          warning: backupWarning.warning,
+          reason: backupWarning.reason,
+          lastSuccessAt: backupWarning.lastSuccessAt,
+          warnDays: backupWarning.warnDays,
+        },
       });
     } catch (err) {
       return next(err);
@@ -868,7 +877,34 @@ function createApp() {
       const limit = Math.min(Math.max(Number(req.query.limit || 20), 1), 100);
       const jobs = await JobRun.find().sort({ startedAt: -1 }).limit(limit).lean();
       const warning = await checkJobWarning();
-      return res.json({ items: jobs, warning });
+      const backupWarning = await checkBackupWarning();
+      return res.json({ items: jobs, warning, backupWarning });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/api/admin/backups', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const limit = Math.min(Math.max(Number(req.query.limit || 20), 1), 100);
+      const [items, warning] = await Promise.all([
+        BackupRun.find().sort({ startedAt: -1 }).limit(limit).lean(),
+        checkBackupWarning(),
+      ]);
+      return res.json({
+        warning,
+        items: items.map(b => ({
+          id: String(b._id),
+          startedAt: b.startedAt,
+          finishedAt: b.finishedAt || null,
+          status: b.status,
+          fileName: b.fileName || '',
+          sizeBytes: b.sizeBytes || 0,
+          copyStatus: b.copyStatus || 'not_configured',
+          prunedCount: b.prunedCount || 0,
+          error: b.error || '',
+        })),
+      });
     } catch (err) {
       return next(err);
     }

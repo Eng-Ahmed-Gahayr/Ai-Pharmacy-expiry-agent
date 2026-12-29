@@ -24,6 +24,14 @@ const { hashPassword, signToken } = require('../src/auth');
 const { setEmailTransport } = require('../src/email');
 const { setGeminiFetch, setLlmFetch, toAnthropicTools, generateSomaliSummary, explainDailyPriorities, sanitizeDataText } = require('../src/gemini');
 const { runExpiryJob, checkJobWarning } = require('../src/jobs');
+const {
+  encryptFile,
+  decryptFile,
+  pruneOldBackups,
+  appendBackupLog,
+  redactSecrets,
+  checkBackupWarning,
+} = require('../src/backupUtils');
 const { parseExpiry, daysLeft } = require('../expiry');
 const { parseBarcodeScan } = require('../src/barcode');
 const {
@@ -36,6 +44,7 @@ const {
   RestockRequest,
   ActionLog,
   JobRun,
+  BackupRun,
   ErrorLog,
   DailySummary,
   AgentProposal,
@@ -86,6 +95,7 @@ before(async () => {
     RestockRequest.deleteMany({}),
     ActionLog.deleteMany({}),
     JobRun.deleteMany({}),
+    BackupRun.deleteMany({}),
     ErrorLog.deleteMany({}),
     DailySummary.deleteMany({}),
     AgentProposal.deleteMany({}),
@@ -3179,5 +3189,141 @@ describe('QA: Admin Branch Creation, Multi-Branch Isolation, Limits, and Unpaid 
       token: adminToken,
       body: { subscriptionStatus: 'active' },
     });
+  });
+});
+
+describe('M1: Encrypted Backups, Retention, Logging, Admin 2-Day Warning', () => {
+  it('encrypts/decrypts archives with AES-256-GCM, rejects wrong password and tampering', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'phbk-test-'));
+    try {
+      const plain = path.join(tmpDir, 'sample.archive.gz');
+      const enc = path.join(tmpDir, 'pharmacy-2026-12-29T00-00-00-000Z.archive.gz.enc');
+      const dec = path.join(tmpDir, 'restored.archive.gz');
+      const content = Buffer.from('test-archive-payload-1234567890-pharmacy-data');
+      fs.writeFileSync(plain, content);
+
+      await encryptFile(plain, enc, 'StrongTestPass!123');
+      const encBytes = fs.readFileSync(enc);
+      assert.equal(encBytes.includes(content), false); // ciphertext must not contain plaintext
+
+      // Wrong password must fail & not leave decrypted file
+      await assert.rejects(() => decryptFile(enc, dec, 'WrongPassword!123'), /Wrong BACKUP_PASSWORD/);
+      assert.equal(fs.existsSync(dec), false);
+
+      // Right password round-trips exact bytes
+      await decryptFile(enc, dec, 'StrongTestPass!123');
+      assert.deepEqual(fs.readFileSync(dec), content);
+
+      // Tampering a byte must fail authentication
+      const tampered = Buffer.from(encBytes);
+      tampered[tampered.length - 20] ^= 0xff;
+      const encBad = path.join(tmpDir, 'bad.archive.gz.enc');
+      fs.writeFileSync(encBad, tampered);
+      await assert.rejects(() => decryptFile(encBad, dec, 'StrongTestPass!123'), /Wrong BACKUP_PASSWORD|corrupted/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('prunes old archives keeping the newest 14 and redacts secrets in logs', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'phbk-prune-'));
+    try {
+      for (let i = 1; i <= 17; i += 1) {
+        const day = String(i).padStart(2, '0');
+        fs.writeFileSync(path.join(tmpDir, `pharmacy-2026-12-${day}T02-00-00-000Z.archive.gz.enc`), 'x');
+      }
+      const res = pruneOldBackups(tmpDir, 14);
+      assert.equal(res.deleted.length, 3);
+      assert.equal(res.remaining, 14);
+      const remaining = fs.readdirSync(tmpDir).sort();
+      assert.equal(remaining[0], 'pharmacy-2026-12-04T02-00-00-000Z.archive.gz.enc');
+      assert.equal(remaining[13], 'pharmacy-2026-12-17T02-00-00-000Z.archive.gz.enc');
+
+      const logFile = path.join(tmpDir, 'backup.log');
+      appendBackupLog(logFile, {
+        status: 'failed',
+        error: 'failed with mongodb://user:SuperSecret@127.0.0.1/db and pass MyBackupPass99',
+      }, ['MyBackupPass99']);
+      const logText = fs.readFileSync(logFile, 'utf8');
+      assert.equal(logText.includes('SuperSecret'), false);
+      assert.equal(logText.includes('MyBackupPass99'), false);
+      assert.equal(redactSecrets('pass=abc123', ['abc123']).includes('abc123'), false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('warns admin when no successful backup exists or latest is >= 2 days old, and restricts endpoint to admin', async () => {
+    await BackupRun.deleteMany({});
+
+    // Employee/owner cannot read admin backups
+    const forb = await api('/api/admin/backups', { token: ownerAToken });
+    assert.equal(forb.status, 403);
+
+    // Never ran -> warning true
+    const neverRes = await api('/api/admin/backups', { token: adminToken });
+    assert.equal(neverRes.status, 200);
+    assert.equal(neverRes.data.warning.warning, true);
+    assert.equal(neverRes.data.warning.reason, 'never_ran');
+
+    // Old backup (3 days ago) -> stale warning true
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    await BackupRun.create({
+      startedAt: threeDaysAgo,
+      finishedAt: threeDaysAgo,
+      status: 'success',
+      fileName: 'pharmacy-old.archive.gz.enc',
+      sizeBytes: 1024,
+      copyStatus: 'copied',
+    });
+    const staleRes = await api('/api/admin/backups', { token: adminToken });
+    assert.equal(staleRes.data.warning.warning, true);
+    assert.equal(staleRes.data.warning.reason, 'stale');
+
+    // Recent backup (1 hour ago) -> warning false
+    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    await BackupRun.create({
+      startedAt: oneHourAgo,
+      finishedAt: oneHourAgo,
+      status: 'success',
+      fileName: 'pharmacy-recent.archive.gz.enc',
+      sizeBytes: 2048,
+      copyStatus: 'copied',
+    });
+    const freshRes = await api('/api/admin/backups', { token: adminToken });
+    assert.equal(freshRes.data.warning.warning, false);
+    assert.equal(freshRes.data.items.length, 2);
+
+    const checkFn = await checkBackupWarning(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000));
+    assert.equal(checkFn.warning, true);
+  });
+
+  it('refuses manual restore without explicit --confirm=RESTORE', () => {
+    const { spawnSync } = require('child_process');
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const tmpFile = path.join(os.tmpdir(), 'dummy-restore-check.archive.gz.enc');
+    fs.writeFileSync(tmpFile, 'dummy');
+    try {
+      const res = spawnSync(process.execPath, [
+        path.resolve(__dirname, '../src/scripts/restore.js'),
+        `--file=${tmpFile}`,
+        '--uri=mongodb://127.0.0.1:27017/pharmacy_restore_test',
+      ], {
+        encoding: 'utf8',
+        env: { ...process.env, BACKUP_PASSWORD: 'TestPassword123!' },
+      });
+      assert.notEqual(res.status, 0);
+      assert.match(res.stderr, /Manual confirmation required/i);
+    } finally {
+      fs.unlinkSync(tmpFile);
+    }
   });
 });

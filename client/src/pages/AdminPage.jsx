@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Building2, Users, FileText, Barcode } from 'lucide-react';
+import { Building2, Users, FileText, Barcode, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import { apiRequest } from '../api';
 import { SO } from '../so';
 
@@ -16,6 +16,8 @@ export default function AdminPage() {
   const [branchDraft, setBranchDraft] = useState(null); // { pharmacyId, name, city, alertEmail }
   const [branchSaving, setBranchSaving] = useState(false);
   const [jobWarning, setJobWarning] = useState(null);
+  const [backups, setBackups] = useState([]);
+  const [backupWarning, setBackupWarning] = useState(null);
 
   const [name, setName] = useState('');
   const [city, setCity] = useState('Hargeysa');
@@ -28,12 +30,13 @@ export default function AdminPage() {
 
   const load = useCallback(async () => {
     try {
-      const [pRes, uRes, jRes, eRes, cRes] = await Promise.all([
+      const [pRes, uRes, jRes, eRes, cRes, bRes] = await Promise.all([
         apiRequest('/admin/pharmacies'),
         apiRequest('/admin/users'),
         apiRequest('/admin/jobs'),
         apiRequest('/admin/errors'),
         apiRequest('/admin/barcode-catalogue'),
+        apiRequest('/admin/backups'),
       ]);
       setPharmacies(pRes.items || []);
       setUsers(uRes.items || []);
@@ -41,6 +44,8 @@ export default function AdminPage() {
       setJobWarning(jRes.warning || null);
       setErrors(eRes.items || []);
       setBarcodeCatalogue(cRes.items || []);
+      setBackups(bRes.items || []);
+      setBackupWarning(bRes.warning || null);
     } catch (err) {
       setError(err.message || SO.genericError);
     }
@@ -208,6 +213,21 @@ export default function AdminPage() {
       {msg && <div role="status" className="rounded-xl bg-green-50 text-green-900 p-3 text-sm">{msg}</div>}
       {error && <div role="alert" className="rounded-xl bg-red-50 text-red-900 p-3 text-sm">{error}</div>}
 
+      {backupWarning?.warning && (
+        <div role="alert" className="rounded-xl bg-expired/10 border border-expired text-expired p-4 text-sm space-y-1">
+          <div className="font-bold flex items-center gap-2">
+            <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden="true" />
+            <span>{backupWarning.reason === 'never_ran' ? SO.admin.backupWarningNever : SO.admin.backupWarningStale}</span>
+          </div>
+          <p className="text-ink">
+            {SO.admin.backupWarningHint}
+            {backupWarning.lastSuccessAt && (
+              <> ({SO.admin.backupLastSuccess}: {new Date(backupWarning.lastSuccessAt).toLocaleString()})</>
+            )}
+          </p>
+        </div>
+      )}
+
       {tab === 'pharmacies' && (
         <div className="space-y-4">
           <form onSubmit={createPharmacy} className="bg-card rounded-2xl p-4 border border-slate-200 space-y-3">
@@ -327,6 +347,42 @@ export default function AdminPage() {
               {SO.jobWarningTitle}
             </div>
           )}
+          <div className="bg-card rounded-2xl p-4 border border-slate-200 space-y-2">
+            <h3 className="font-bold text-sm">{SO.admin.backupsTitle}</h3>
+            {backups.length === 0 ? <p className="text-sm text-muted">{SO.admin.noLogs}</p> : (
+              <ul className="divide-y divide-slate-100 text-xs">
+                {backups.map(b => (
+                  <li key={b.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        {b.status === 'success' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-normal text-normal-text px-2 py-0.5 text-[11px] font-bold">
+                            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                            <span>{SO.admin.backupStatusSuccess}</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-expired text-expired-text px-2 py-0.5 text-[11px] font-bold">
+                            <XCircle className="h-3 w-3" aria-hidden="true" />
+                            <span>{b.status === 'failed' ? SO.admin.backupStatusFailed : SO.admin.backupStatusRunning}</span>
+                          </span>
+                        )}
+                        <span>{new Date(b.startedAt).toLocaleString()}</span>
+                      </div>
+                      <div className="text-muted mt-0.5 break-all">
+                        {b.fileName || '—'} · {(b.sizeBytes / 1024).toFixed(1)} KB ·{' '}
+                        {b.copyStatus === 'copied'
+                          ? SO.admin.backupCopyCopied
+                          : b.copyStatus === 'failed'
+                            ? SO.admin.backupCopyFailed
+                            : SO.admin.backupCopyNotConfigured}
+                      </div>
+                      {b.error && <div className="text-expired mt-0.5">{b.error}</div>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           <div className="bg-card rounded-2xl p-4 border border-slate-200 space-y-2">
             <h3 className="font-bold text-sm">{SO.admin.jobsTitle}</h3>
             {jobs.length === 0 ? <p className="text-sm text-muted">{SO.admin.noLogs}</p> : (
