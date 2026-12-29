@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { ShieldAlert, LogIn } from 'lucide-react';
+import { ShieldAlert, LogIn, ArrowLeft } from 'lucide-react';
 import { apiRequest, setToken } from '../api';
 import { SO } from '../so';
 
-export default function LoginPage({ onLogin }) {
+export default function LoginPage({ onLogin, onBack }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -31,7 +31,13 @@ export default function LoginPage({ onLogin }) {
   }
 
   return (
-    <div className="min-h-screen bg-canvas flex flex-col justify-center px-4 py-8">
+    <div className="login-shell min-h-screen bg-canvas flex flex-col justify-center px-4 py-8">
+      {onBack && (
+        <button type="button" onClick={onBack} className="login-back">
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          {SO.login.backToWebsite}
+        </button>
+      )}
       <div className="w-full max-w-md mx-auto">
         <div className="bg-primary text-white rounded-t-2xl p-6 text-center">
           <div className="mx-auto mb-3 h-12 w-12 rounded-full bg-white/15 flex items-center justify-center">

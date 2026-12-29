@@ -1,16 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  LayoutDashboard,
-  PlusCircle,
-  Boxes,
+  Activity,
   Bell,
-  FileBarChart2,
-  Sparkles,
-  Users,
-  LogOut,
-  AlertTriangle,
+  Boxes,
   Building2,
-  PackageCheck,
+  ChevronDown,
+  FileBarChart2,
+  LayoutDashboard,
+  LogOut,
+  PlusCircle,
+  ShieldAlert,
+  Users,
 } from 'lucide-react';
 import { apiRequest, getToken, setToken, getActivePharmacyId, setActivePharmacyId } from './api';
 import { SO } from './so';
@@ -25,9 +25,11 @@ import AgentPage from './pages/AgentPage';
 import AdminPage from './pages/AdminPage';
 import BranchesPage from './pages/BranchesPage';
 import StockPage from './pages/StockPage';
+import LandingPage from './pages/LandingPage';
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
+  const [showLogin, setShowLogin] = useState(false);
   const [user, setUser] = useState(null);
   const [pharmacy, setPharmacy] = useState(null);
   const [branches, setBranches] = useState([]);
@@ -35,7 +37,10 @@ export default function App() {
   const [page, setPage] = useState('dashboard');
   const [batchInitialLevel, setBatchInitialLevel] = useState('');
   const [agentInitialMessage, setAgentInitialMessage] = useState('');
+  const [pendingAgentMessage, setPendingAgentMessage] = useState('');
+  const [profileOpen, setProfileOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const profileRef = useRef(null);
 
   useEffect(() => {
     if (!getToken()) {
@@ -56,6 +61,7 @@ export default function App() {
         setUser(data.user);
         setPharmacy(data.pharmacy);
         setBranches(data.branches || []);
+        setPage(data.user.role === 'admin' ? 'admin' : 'agent');
         if (!getActivePharmacyId() && data.pharmacy?.id) setActivePharmacyId(data.pharmacy.id);
         if (data.integrations) setIntegrations(data.integrations);
       })
@@ -63,10 +69,27 @@ export default function App() {
         setToken('');
         setUser(null);
         setPharmacy(null);
-          setBranches([]);
-          setActivePharmacyId('');
+        setBranches([]);
+        setActivePharmacyId('');
       })
       .finally(() => setAuthReady(true));
+  }, []);
+
+  useEffect(() => {
+    function closeProfile(event) {
+      if (event.key === 'Escape') {
+        setProfileOpen(false);
+      }
+      if (event.type === 'pointerdown' && !profileRef.current?.contains(event.target)) {
+        setProfileOpen(false);
+      }
+    }
+    document.addEventListener('keydown', closeProfile);
+    document.addEventListener('pointerdown', closeProfile);
+    return () => {
+      document.removeEventListener('keydown', closeProfile);
+      document.removeEventListener('pointerdown', closeProfile);
+    };
   }, []);
 
   function handleLogin(data) {
@@ -74,7 +97,10 @@ export default function App() {
     setUser(data.user);
     setPharmacy(data.pharmacy);
     setBranches(data.branches || []);
-    setPage(data.user.role === 'admin' ? 'admin' : 'dashboard');
+    setPage(data.user.role === 'admin' ? 'admin' : 'agent');
+    setAgentInitialMessage(pendingAgentMessage);
+    setPendingAgentMessage('');
+    setShowLogin(false);
     apiRequest('/auth/me')
       .then(me => {
         setPharmacy(me.pharmacy);
@@ -91,13 +117,20 @@ export default function App() {
     setPharmacy(null);
     setBranches([]);
     setPage('dashboard');
+    setProfileOpen(false);
   }
 
   function navigate(target, opts = {}) {
-    if (target === 'batches') {
-      setBatchInitialLevel(opts.level || '');
+    if (target === 'agent') {
+      if (typeof opts.message === 'string') setAgentInitialMessage(opts.message);
+      setPage('agent');
+      setProfileOpen(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
     }
+    if (target === 'batches') setBatchInitialLevel(opts.level || '');
     setPage(target);
+    setProfileOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -124,7 +157,8 @@ export default function App() {
       const data = await apiRequest('/auth/me');
       setPharmacy(data.pharmacy);
       setBranches(data.branches || []);
-      setPage('dashboard');
+      setPage('agent');
+      setAgentInitialMessage('');
       bumpRefresh();
     } catch {
       setActivePharmacyId(pharmacy?.id || '');
@@ -136,135 +170,184 @@ export default function App() {
   }
 
   if (!user) {
-    return <LoginPage onLogin={handleLogin} />;
+    return showLogin
+      ? <LoginPage onLogin={handleLogin} onBack={() => { setPendingAgentMessage(''); setShowLogin(false); }} />
+      : <LandingPage onLoginClick={message => { setPendingAgentMessage(message || ''); setShowLogin(true); }} />;
   }
 
   const isAdmin = user.role === 'admin';
+  const isOwner = user.role === 'owner';
   const isUnpaid = !isAdmin && (pharmacy?.accountSubscriptionStatus || pharmacy?.subscriptionStatus) === 'unpaid';
+  const navItems = isAdmin ? [] : [
+    { id: 'dashboard', label: SO.nav.dashboard, Icon: LayoutDashboard },
+    { id: 'add', label: SO.nav.add, Icon: PlusCircle },
+    { id: 'batches', label: SO.nav.batches, Icon: Boxes },
+    { id: 'reports', label: SO.nav.reports, Icon: FileBarChart2 },
+  ];
 
-  const navItems = isAdmin
-    ? []
-    : [
-      { id: 'dashboard', label: SO.nav.dashboard, Icon: LayoutDashboard },
-      { id: 'add', label: SO.nav.add, Icon: PlusCircle },
-      { id: 'batches', label: SO.nav.batches, Icon: Boxes },
-      { id: 'stock', label: SO.nav.stock, Icon: PackageCheck },
-      { id: 'alerts', label: SO.nav.alerts, Icon: Bell },
-      { id: 'reports', label: SO.nav.reports, Icon: FileBarChart2 },
-      { id: 'agent', label: SO.nav.agent, Icon: Sparkles },
-      ...(user.role === 'owner' ? [{ id: 'staff', label: SO.nav.staff, Icon: Users }] : []),
-      ...(user.role === 'owner' ? [{ id: 'branches', label: SO.nav.branches, Icon: Building2 }] : []),
-    ];
+  function navActive(id) {
+    if (id === 'batches') return page === 'batches' || page === 'stock';
+    if (id === 'dashboard') return page === 'dashboard' || page === 'agent';
+    return page === id;
+  }
 
-  const isAgentPage = !isAdmin && page === 'agent';
+  const isAgentPage = page === 'agent';
+
+  const userInitial = user.name?.trim()?.[0]?.toLocaleUpperCase() || 'F';
+  const roleLabel = isAdmin ? SO.profile.admin : isOwner ? SO.profile.owner : SO.profile.employee;
 
   return (
-    <div className={isAgentPage ? 'h-[100dvh] flex flex-col overflow-hidden bg-canvas text-ink' : 'min-h-screen bg-canvas text-ink pb-24 sm:pb-8'}>
-      <header className={`bg-primary text-white z-40 shadow-sm print:hidden ${isAgentPage ? 'shrink-0' : 'sticky top-0'}`}>
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+    <div className="pharmacy-app min-h-screen text-ink">
+      <header className="app-topbar print:hidden">
+        <div className="app-brand">
+          <div className="brand-mark" aria-hidden="true"><Activity className="h-5 w-5" /></div>
           <div className="min-w-0">
-            <h1 className="font-bold text-base sm:text-lg truncate">{SO.appName}</h1>
-            <p className="text-xs text-white/85 truncate">
-              {isAdmin ? SO.admin.title : (pharmacy?.name || '')} · {user.name}
-            </p>
+            <h1>{SO.appName}</h1>
+            <p>{isAdmin ? SO.admin.title : pharmacy?.name || ''}</p>
           </div>
-          {user.role === 'owner' && branches.length > 1 && (
-            <label className="sr-only" htmlFor="active-pharmacy">{SO.branches.switch}</label>
-          )}
-          {user.role === 'owner' && branches.length > 1 && (
-            <select
-              id="active-pharmacy"
-              value={pharmacy?.id || ''}
-              onChange={event => switchBranch(event.target.value)}
-              className="max-w-[35vw] rounded-lg border border-white/40 bg-white/10 px-2 py-2 text-xs font-semibold text-white"
-            >
-              {branches.map(branch => <option className="text-ink" key={branch.id} value={branch.id}>{branch.name}</option>)}
-            </select>
-          )}
-          <button
-            onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1.5 text-sm font-semibold min-h-[38px]"
-          >
-            <LogOut className="h-4 w-4" aria-hidden="true" />
-            <span>{SO.logout}</span>
-          </button>
         </div>
 
-        {/* Desktop navigation tabs */}
+        <div className="app-top-actions">
+          {isOwner && branches.length > 1 && (
+            <label className="branch-switcher">
+              <Building2 className="h-4 w-4" aria-hidden="true" />
+              <span className="sr-only">{SO.branches.switch}</span>
+              <select
+                aria-label={SO.branches.switch}
+                value={pharmacy?.id || ''}
+                onChange={event => switchBranch(event.target.value)}
+              >
+                {branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
+              </select>
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            </label>
+          )}
+
+          {!isAdmin && (
+            <button
+              type="button"
+              onClick={() => navigate('alerts')}
+              className={`top-icon-button ${page === 'alerts' ? 'is-current' : ''}`}
+              aria-label={SO.nav.alerts}
+              title={SO.nav.alerts}
+            >
+              <Bell className="h-5 w-5" aria-hidden="true" />
+            </button>
+          )}
+
+          <div className="profile-wrap" ref={profileRef}>
+            <button
+              type="button"
+              className="profile-trigger"
+              aria-expanded={profileOpen}
+              aria-haspopup="menu"
+              onClick={() => setProfileOpen(open => !open)}
+            >
+              <span className="profile-avatar">{userInitial}</span>
+              <span className="profile-name"><strong>{user.name}</strong><small>{roleLabel}</small></span>
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            </button>
+            {profileOpen && (
+              <div className="profile-menu" role="menu">
+                <div className="profile-menu-heading">
+                  <span className="profile-avatar">{userInitial}</span>
+                  <div className="min-w-0"><strong>{user.name}</strong><small>{roleLabel}</small></div>
+                </div>
+                {isOwner && (
+                  <>
+                    <button type="button" role="menuitem" onClick={() => navigate('staff')}><Users className="h-4 w-4" aria-hidden="true" />{SO.nav.staff}</button>
+                    <button type="button" role="menuitem" onClick={() => navigate('branches')}><Building2 className="h-4 w-4" aria-hidden="true" />{SO.nav.branches}</button>
+                  </>
+                )}
+                <button type="button" role="menuitem" onClick={handleLogout} className="profile-logout"><LogOut className="h-4 w-4" aria-hidden="true" />{SO.logout}</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="app-layout">
         {navItems.length > 0 && (
-          <nav className="hidden sm:block bg-primary-hover/60">
-            <div className="max-w-5xl mx-auto px-4 flex gap-1 overflow-x-auto">
+          <aside className="app-sidebar print:hidden" aria-label={SO.profile.navigation}>
+            <div className="sidebar-overline">{SO.profile.workspace}</div>
+            <nav aria-label={SO.profile.navigation}>
               {navItems.map(({ id, label, Icon }) => (
                 <button
                   key={id}
+                  type="button"
                   onClick={() => navigate(id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-semibold border-b-2 whitespace-nowrap min-h-[42px] ${
-                    page === id ? 'border-white text-white' : 'border-transparent text-white/80 hover:text-white'
-                  }`}
+                  className={`sidebar-link ${navActive(id) ? 'is-active' : ''}`}
+                  aria-current={navActive(id) ? 'page' : undefined}
                 >
-                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
                   <span>{label}</span>
                 </button>
               ))}
+            </nav>
+            <div className="sidebar-footer">
+              <div className="sidebar-status"><span className="status-light" />{SO.profile.pharmacyWorkspace}</div>
+              <p>{pharmacy?.name || SO.appName}</p>
             </div>
-          </nav>
+          </aside>
         )}
-      </header>
 
-      <main className={isAgentPage ? 'flex-1 min-h-0 w-full max-w-5xl mx-auto px-3 py-2 flex flex-col overflow-hidden' : 'max-w-5xl mx-auto px-4 py-4 space-y-4'}>
-        {isUnpaid && (
-          <div role="alert" className="rounded-xl bg-amber-100 border border-amber-400 text-amber-950 p-3.5 text-sm">
-            <div className="font-bold flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{SO.unpaidBannerTitle}</span>
+        <main className={`app-main ${isAdmin ? 'app-main-admin' : ''} ${isAgentPage ? 'app-main-agent' : ''}`}>
+          {isUnpaid && (
+            <div role="alert" className="rounded-xl bg-amber-100 border border-amber-400 text-amber-950 p-3.5 text-sm mb-5">
+              <div className="font-bold flex items-center gap-2">
+                <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{SO.unpaidBannerTitle}</span>
+              </div>
+              <p className="mt-1">{SO.unpaidBannerBody}</p>
             </div>
-            <p className="mt-1">{SO.unpaidBannerBody}</p>
-          </div>
-        )}
+          )}
 
-        {isAdmin ? (
-          <AdminPage />
-        ) : (
-          <>
-            {page === 'dashboard' && <DashboardPage user={user} pharmacy={pharmacy} onNavigate={navigate} refreshKey={refreshKey} />}
-            {page === 'add' && (
-              <AddBatchPage
-                disabled={isUnpaid}
-                geminiConfigured={integrations.geminiConfigured}
-                onSaved={bumpRefresh}
-              />
-            )}
-            {page === 'batches' && (
-              <BatchesPage
-                key={batchInitialLevel || 'all'}
-                disabled={isUnpaid}
-                initialLevel={batchInitialLevel}
-                onChanged={bumpRefresh}
-              />
-            )}
-            {page === 'stock' && <StockPage user={user} disabled={isUnpaid} onChanged={bumpRefresh} onRestockAsk={askAgentToRestock} />}
-            {page === 'alerts' && <AlertsPage user={user} disabled={isUnpaid} onChanged={bumpRefresh} onRestockAsk={askAgentToRestock} />}
-            {page === 'reports' && <ReportsPage />}
-            {page === 'agent' && <AgentPage disabled={isUnpaid} onChanged={bumpRefresh} initialMessage={agentInitialMessage} onInitialMessageUsed={() => setAgentInitialMessage('')} />}
-            {page === 'staff' && user.role === 'owner' && <StaffPage disabled={isUnpaid} />}
-            {page === 'branches' && user.role === 'owner' && <BranchesPage disabled={isUnpaid} onCreated={refreshAuthContext} />}
-          </>
-        )}
-      </main>
+          {isAdmin ? (
+            <AdminPage />
+          ) : (
+            <>
+              {page === 'agent' && (
+                <AgentPage
+                  key={pharmacy?.id || 'active-pharmacy'}
+                  disabled={isUnpaid}
+                  onChanged={bumpRefresh}
+                  initialMessage={agentInitialMessage}
+                  onInitialMessageUsed={() => setAgentInitialMessage('')}
+                />
+              )}
+              {page === 'dashboard' && <DashboardPage user={user} pharmacy={pharmacy} onNavigate={navigate} refreshKey={refreshKey} />}
+              {page === 'add' && <AddBatchPage disabled={isUnpaid} geminiConfigured={integrations.geminiConfigured} onSaved={bumpRefresh} />}
+              {page === 'batches' && (
+                <BatchesPage
+                  key={batchInitialLevel || 'all'}
+                  disabled={isUnpaid}
+                  initialLevel={batchInitialLevel}
+                  onChanged={bumpRefresh}
+                  onCountStock={() => navigate('stock')}
+                />
+              )}
+              {page === 'stock' && <StockPage user={user} disabled={isUnpaid} onChanged={bumpRefresh} onRestockAsk={askAgentToRestock} />}
+              {page === 'alerts' && <AlertsPage user={user} disabled={isUnpaid} onChanged={bumpRefresh} onRestockAsk={askAgentToRestock} />}
+              {page === 'reports' && <ReportsPage />}
+              {page === 'staff' && isOwner && <StaffPage disabled={isUnpaid} />}
+              {page === 'branches' && isOwner && <BranchesPage disabled={isUnpaid} onCreated={refreshAuthContext} />}
+            </>
+          )}
+        </main>
+      </div>
 
-      {/* Mobile bottom navigation bar */}
       {navItems.length > 0 && (
-        <nav className={`sm:hidden z-40 bg-card border-t border-slate-200 flex overflow-x-auto print:hidden ${isAgentPage ? 'shrink-0' : 'fixed bottom-0 inset-x-0'}`}>
+        <nav className="mobile-nav print:hidden" aria-label={SO.profile.navigation}>
           {navItems.map(({ id, label, Icon }) => (
             <button
               key={id}
+              type="button"
               onClick={() => navigate(id)}
-              className={`flex-1 min-w-[60px] flex flex-col items-center justify-center py-2 px-1 text-[11px] font-semibold min-h-[56px] ${
-                page === id ? 'text-primary bg-primary/5' : 'text-muted'
-              }`}
+              className={`mobile-nav-link ${navActive(id) ? 'is-active' : ''}`}
+              aria-current={navActive(id) ? 'page' : undefined}
             >
-              <Icon className="h-5 w-5 mb-0.5" aria-hidden="true" />
-              <span className="truncate max-w-full">{label}</span>
+              <Icon className="h-5 w-5" aria-hidden="true" />
+              <span>{label}</span>
             </button>
           ))}
         </nav>

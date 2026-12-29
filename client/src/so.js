@@ -59,9 +59,9 @@ export const SO = {
 
   // Navigation
   nav: {
-    dashboard: 'Xarunta',
+    dashboard: 'Hore',
     add: 'Ku dar',
-    batches: 'Batch-yada',
+    batches: 'Daawooyinka',
     stock: 'Tiri kaydka',
     alerts: 'Digniinaha',
     reports: 'Warbixin',
@@ -69,6 +69,15 @@ export const SO = {
     staff: 'Shaqaale',
     branches: 'Laamaha',
     admin: 'Maamul',
+  },
+
+  profile: {
+    owner: 'Milkiile',
+    employee: 'Shaqaale',
+    admin: 'Maamule',
+    workspace: 'GOOBTA SHAQADA',
+    navigation: 'Socodka app-ka',
+    pharmacyWorkspace: 'Farmashiye',
   },
 
   // Login
@@ -83,12 +92,40 @@ export const SO = {
     invalid: 'Iimaylka ama erayga sirta ah waa khalad.',
     disabled: 'Akoonkan waa la xidhay. La xidhiidh milkiilaha ama maamulka.',
     rateLimited: 'Isku dayo badan ayaad samaysay. Fadlan waxyar sug.',
+    backToWebsite: 'Ku noqo bogga hore',
+  },
+
+  // Public AI pharmacy website
+  landing: {
+    eyebrow: 'AI Agent u gaar ah farmashiyaha',
+    title: 'Kaaliyaha Dijitaalka ah ee Farmashiyaha',
+    headline: 'Farmashiyahaaga, Kaaliye kula socda.',
+    description: 'Ka codso inuu kuu soo koobo digniinaha, hubiyo kaydka iyo dhicitaanka, ama kuu diyaariyo qabyo aad adigu xaqiijiso.',
+    signIn: 'Soo gal',
+    start: 'Soo gal oo bilow',
+    howItWorks: 'Eeg waxa uu qabto',
+    previewTitle: 'Kaaliye AI',
+    previewStatus: 'Diyaar markaad soo gasho',
+    previewMessage: 'Soo gal si Kaaliye ugu shaqeeyo xogta farmashiyahaaga. Wuxuu kuu soo bandhigi karaa digniinaha iyo qabyada hawlaha aad xaqiijiso.',
+    sampleQuestion: 'Maxaan maanta qabtaa?',
+    previewHint: 'Chat-ka dhabta ah wuxuu furmaa markaad soo gasho.',
+    askPlaceholder: 'Weydii Kaaliye su’aal ku saabsan farmashiyahaaga…',
+    askLabel: 'Su’aasha u dir Kaaliye',
+    askHint: 'Soo gal si aad ula hadasho Kaaliye.',
+    featuresTitle: 'Hawlaha Kaaliye kaa caawin karo',
+    featureStockTitle: 'Kayd iyo dhicitaan',
+    featureStockBody: 'Soo hel dawooyinka kaydkoodu hooseeyo iyo batch-yada dhowaan dhacaya adigoo xogta farmashiyaha ka eegaya.',
+    featureIntakeTitle: 'Ku dar dawo si fudud',
+    featureIntakeBody: 'Isticmaal sawir, barcode ama qaansheeg; xogta la aqoonsaday waad dib u eegtaa ka hor kaydinta.',
+    featureDraftTitle: 'Qabyo iyo xaqiijin',
+    featureDraftBody: 'Kaaliye wuxuu diyaariyaa tallaabada xigta. Kaydka waxba kama beddelmo ilaa aad gujiso Xaqiiji.',
   },
 
   // Dashboard (Home)
   dashboard: {
     greeting: 'Salaan',
     greetingSubtitle: 'Waa kuwan arrimaha ugu muhiimsan ee farmashigaaga maanta.',
+    quickActionsTitle: 'Marinno degdeg ah',
     title: 'Xarunta Warbixinta',
     metricExpired: 'Dhacay',
     metricUrgent30: '30 maalmood gudahood',
@@ -116,8 +153,8 @@ export const SO = {
     prioritiesTitle: 'Maxaan maanta qabtaa?',
     prioritiesSubtitle: 'Waxaa lagu kala horreysiiyay maalmaha haray iyo qiimaha. Dawooyinka dhacay waligood looma soo jeediyo iib.',
     prioritiesEmpty: 'Ma jiraan batch-yo dhacay ama dhawaan dhacaya maanta.',
-    prioritiesExplain: 'Sharax AI',
-    prioritiesLoading: 'Waa la xisaabinayaa mudnaanta...',
+    prioritiesExplain: 'Kaaliye u weydii',
+    priorityExplanationPrompt: 'Fadlan ii sharax sababta mudnaanta maanta sidan loo kala hormariyey, adigoo eegaya xogta farmashiyahayga.',
     priorityAction: {
       remove: 'Ka saar, farmasiiste ha hubiyo',
       pharmacist_decide: "Farmasiistuhu ha go'aamiyo: iibi hore ama celi",

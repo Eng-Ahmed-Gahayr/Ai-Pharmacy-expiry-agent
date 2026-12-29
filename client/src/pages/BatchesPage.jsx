@@ -1,10 +1,10 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Search, History, X, MessageCircle } from 'lucide-react';
+import { Search, History, X, MessageCircle, PackageCheck } from 'lucide-react';
 import { apiRequest } from '../api';
 import { SO } from '../so';
 import StatusBadge from '../components/StatusBadge';
 
-export default function BatchesPage({ disabled, initialLevel = '', onChanged }) {
+export default function BatchesPage({ disabled, initialLevel = '', onChanged, onCountStock }) {
   const [items, setItems] = useState([]);
   const [logs, setLogs] = useState([]);
   const [availableQty, setAvailableQty] = useState(0);
@@ -119,7 +119,17 @@ export default function BatchesPage({ disabled, initialLevel = '', onChanged }) 
 
   return (
     <div className="space-y-4">
-      <h2 className="text-xl font-bold">{SO.batches.title}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-xl font-bold">{SO.batches.title}</h2>
+        <button
+          type="button"
+          onClick={onCountStock}
+          className="inline-flex items-center gap-2 rounded-xl border border-primary/40 bg-primary/10 px-4 py-2.5 text-sm font-bold text-primary hover:bg-primary/20"
+        >
+          <PackageCheck className="h-4 w-4" aria-hidden="true" />
+          {SO.stock.title}
+        </button>
+      </div>
 
       <div className="bg-card rounded-2xl p-3 shadow-sm border border-slate-200 space-y-3">
         <div className="relative">

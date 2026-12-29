@@ -66,7 +66,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] F6 Home redesign with theme variables (blue #1D4ED8 primary, violet #6D28D9 AI only), greeting, 3 big numbers, Sawir daawo CTA, top 5 actions, 5-line summary
 - [x] S10 Admin branch creation under existing Pro pharmacy (no new owner email), clear branch-limit messages, and violet-for-AI polish
 - [x] F8 Prevent browser auto-translation (`lang="so"`, `translate="no"`, `meta name="google" content="notranslate"`)
-- [ ] F7 Remaining screens aligned with new style (4 nav items: Hore, Ku dar, Daawooyinka, Warbixin; bell alerts; floating Kaaliye panel; Shaqaale in profile menu)
+- [x] F7 App-wide AI-first website workspace (public AI landing page with top-right sign-in; open the real Kaaliye page first after sign-in; one assistant surface; dark navy and blue system; 4 nav items; alerts bell; Shaqaale and Laamaha in profile menu; existing workflows preserved)
 
 ## 4. Testing (also after every task above)
 - [x] T1 API tests: validation, duplicates, dates around midnight

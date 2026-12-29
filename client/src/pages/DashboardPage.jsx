@@ -8,6 +8,8 @@ import {
   DollarSign,
   Sparkles,
   PackageMinus,
+  PackageCheck,
+  Bell,
   ChevronRight,
 } from 'lucide-react';
 import { apiRequest } from '../api';
@@ -48,7 +50,6 @@ function buildTopActions(priorityItems = [], lowStockItems = [], max = 5) {
 export default function DashboardPage({ user, pharmacy, onNavigate, refreshKey }) {
   const [data, setData] = useState(null);
   const [priorities, setPriorities] = useState(null);
-  const [explainBusy, setExplainBusy] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -67,18 +68,6 @@ export default function DashboardPage({ user, pharmacy, onNavigate, refreshKey }
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [refreshKey]);
-
-  async function handleExplainPriorities() {
-    setExplainBusy(true);
-    try {
-      const res = await apiRequest('/priorities?explain=true');
-      setPriorities(res);
-    } catch {
-      // Keep deterministic explanation on failure.
-    } finally {
-      setExplainBusy(false);
-    }
-  }
 
   if (loading) {
     return <div className="py-12 text-center text-base text-muted">{SO.loading}</div>;
@@ -185,15 +174,23 @@ export default function DashboardPage({ user, pharmacy, onNavigate, refreshKey }
         </button>
       </section>
 
-      {/* Primary CTA: Sawir daawo */}
-      <section>
+      {/* Shortcuts stay secondary to the assistant workspace. */}
+      <section className="workspace-shortcuts" aria-label={SO.dashboard.quickActionsTitle}>
         <button
           type="button"
           onClick={() => onNavigate('add')}
-          className="w-full min-h-[60px] rounded-2xl bg-primary hover:bg-primary-hover text-white shadow-sm px-6 py-4 text-lg font-extrabold inline-flex items-center justify-center gap-3 transition active:scale-[0.99]"
+          className="workspace-shortcut-primary"
         >
-          <Camera className="h-6 w-6 shrink-0" aria-hidden="true" />
+          <Camera className="h-5 w-5 shrink-0" aria-hidden="true" />
           <span>{SO.dashboard.scanMedicineCta}</span>
+        </button>
+        <button type="button" onClick={() => onNavigate('stock')} className="workspace-shortcut">
+          <PackageCheck className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <span>{SO.stock.title}</span>
+        </button>
+        <button type="button" onClick={() => onNavigate('alerts')} className="workspace-shortcut">
+          <Bell className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <span>{SO.nav.alerts}</span>
         </button>
       </section>
 
@@ -207,12 +204,11 @@ export default function DashboardPage({ user, pharmacy, onNavigate, refreshKey }
           {priorities && priorities.items.length > 0 && (
             <button
               type="button"
-              disabled={explainBusy}
-              onClick={handleExplainPriorities}
+              onClick={() => onNavigate('agent', { message: SO.dashboard.priorityExplanationPrompt })}
               className="inline-flex items-center gap-1.5 rounded-xl bg-ai hover:bg-ai-hover text-white font-bold px-4 py-2.5 text-sm min-h-[44px] disabled:opacity-50"
             >
               <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{explainBusy ? SO.dashboard.prioritiesLoading : SO.dashboard.prioritiesExplain}</span>
+              <span>{SO.dashboard.prioritiesExplain}</span>
             </button>
           )}
         </div>
@@ -299,11 +295,6 @@ export default function DashboardPage({ user, pharmacy, onNavigate, refreshKey }
           </div>
         )}
 
-        {priorities?.explanation && priorities.source !== 'template' && (
-          <div className="rounded-xl border border-ai/25 bg-violet-50/50 p-4 text-sm whitespace-pre-line text-ink leading-relaxed">
-            {clampLines(priorities.explanation, 5)}
-          </div>
-        )}
       </section>
 
       {/* Summary below, strictly max 5 lines */}
