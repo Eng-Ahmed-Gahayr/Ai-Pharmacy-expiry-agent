@@ -968,6 +968,7 @@ describe('A7: Conversational Add intake and Admin AI pharmacy registration', () 
       assert.equal(schema.data.saved, false);
       assert.match(schema.data.reply, /Draft Pharmacy/);
       assert.match(schema.data.reply, /ownerPassword/);
+      assert.match(schema.data.reply, /Still needed: city, owner name, owner email\./);
       assert.deepEqual(schema.data.missingFields, ['city', 'ownerName', 'ownerEmail']);
       assert.equal(schema.data.readyToConfirm, false);
 
@@ -1013,6 +1014,7 @@ describe('A7: Conversational Add intake and Admin AI pharmacy registration', () 
       assert.equal(t1.data.readyToConfirm, false);
       assert.equal(t1.data.saved, false);
       assert.match(t1.data.reply, /Got it/);
+      assert.doesNotMatch(t1.data.reply, /Still needed/i);
       assert.equal(await Pharmacy.countDocuments(), beforePharmacies);
       assert.equal(await User.countDocuments(), beforeUsers);
       draft = t1.data.draft;
@@ -1063,6 +1065,8 @@ describe('A7: Conversational Add intake and Admin AI pharmacy registration', () 
       });
       assert.equal(invalid.status, 200);
       assert.deepEqual(invalid.data.invalidFields.slice().sort(), ['alertEmail', 'ownerEmail']);
+      assert.match(invalid.data.reply, /Check invalid: owner email, alert email\./);
+      assert.doesNotMatch(invalid.data.reply, /Still needed/i);
       assert.equal(invalid.data.readyToConfirm, false);
       assert.equal(invalid.data.saved, false);
       assert.equal(await Pharmacy.countDocuments(), beforePharmacies);
@@ -1114,6 +1118,7 @@ describe('A7: Conversational Add intake and Admin AI pharmacy registration', () 
       assert.equal(schema.status, 200);
       assert.equal(schema.data.saved, false);
       assert.match(schema.data.reply, /Draft Med/);
+      assert.match(schema.data.reply, /Still needed: medicine form, batch number, quantity, expiry date\./);
       assert.deepEqual(schema.data.missingFields, ['category', 'batchNo', 'quantity', 'expiryDate']);
     } finally {
       setGeminiFetch(null);
@@ -1199,6 +1204,8 @@ describe('A7: Conversational Add intake and Admin AI pharmacy registration', () 
       assert.equal(t1.data.readyToConfirm, false);
       assert.equal(t1.data.saved, false);
       assert.equal(t1.data.requiresConfirmation, true);
+      assert.equal(t1.data.reply, 'What is the expiry date?');
+      assert.doesNotMatch(t1.data.reply, /Still needed/i);
       assert.equal(await Batch.countDocuments({ pharmacyId: pharmC.id }), beforeBatches);
       assert.equal(capturedBodies.length, 1);
       assert.ok(JSON.stringify(capturedBodies[0]).toLowerCase().includes('amx-02'));
@@ -2920,8 +2927,8 @@ describe('Claude (Anthropic API) Provider with Mocks', () => {
       assert.equal(claudeChat.data.draft.batchNo, 'AZ-8');
       assert.deepEqual(claudeChat.data.missingFields, ['expiryDate']);
       assert.equal(claudeChat.data.saved, false);
-      assert.match(claudeChat.data.reply, /Got it/);
-      assert.match(claudeChat.data.reply, /Still needed: expiry date/i);
+      assert.equal(claudeChat.data.reply, 'Got it. What is the expiry date?');
+      assert.doesNotMatch(claudeChat.data.reply, /Still needed/i);
       assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), chatIntakeBefore);
       assert.ok(claudeChatBody);
       assert.equal(claudeChatBody.messages[0].role, 'user');

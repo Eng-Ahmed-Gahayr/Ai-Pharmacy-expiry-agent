@@ -256,11 +256,11 @@ function buildPharmacyIntakeSchemaReply(state) {
   return lines.join('\n');
 }
 
+// Deterministic status appended to conversational intake replies.
+// Missing fields stay in the structured response, the draft card, and the explicit schema reply,
+// so the normal chat reply remains natural instead of repeating a full checklist every turn.
 function intakeStatusLine(state, labels, readyText) {
   const parts = [];
-  if (state.missingFields?.length) {
-    parts.push(`Still needed: ${state.missingFields.map(f => labels[f] || f).join(', ')}.`);
-  }
   if (state.invalidFields?.length) {
     parts.push(`Check invalid: ${state.invalidFields.map(f => labels[f] || f).join(', ')}.`);
   }
