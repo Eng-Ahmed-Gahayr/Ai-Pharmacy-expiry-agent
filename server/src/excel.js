@@ -4,25 +4,26 @@ const { Medicine, Batch } = require('../models');
 const { formatUtcDate } = require('../expiry');
 const { validateRegisterInput } = require('./helpers');
 
-const SHEET_NAME = 'Daawooyin';
-const INSTRUCTIONS_SHEET = 'Tilmaamo';
+const SHEET_NAME = 'Medicines';
+const LEGACY_SHEET_NAME = 'Daawooyin';
+const INSTRUCTIONS_SHEET = 'Instructions';
 const MAX_ROWS = 500;
 
 const TEMPLATE_HEADERS = [
-  'Magaca dawada',
-  'Xoogga',
-  'Nooca',
+  'Medicine name',
+  'Strength',
+  'Form',
   'Batch',
-  'Tirada',
-  'Taariikhda dhicitaanka',
-  'Keene',
-  'Qiimaha iibka',
+  'Quantity',
+  'Expiry date',
+  'Supplier',
+  'Purchase price',
 ];
 
 const HEADER_ALIASES = {
   medicineName: ['magacadawada', 'magaca', 'medicinename', 'medicine', 'name', 'daawo'],
   strength: ['xoogga', 'strength'],
-  category: ['nooca', 'noocadawada', 'category', 'type'],
+  category: ['nooca', 'noocadawada', 'category', 'type', 'form', 'medicineform', 'dosageform'],
   batchNo: ['batch', 'batchno', 'batchnumber', 'lambarkabatchka', 'lot', 'lotno'],
   quantity: ['tirada', 'tiro', 'quantity', 'qty', 'stock'],
   expiryDate: ['taariikhdadhicitaanka', 'dhicitaan', 'expirydate', 'expiry', 'exp'],
@@ -93,14 +94,14 @@ async function buildTemplateWorkbook() {
       sheet: INSTRUCTIONS_SHEET,
       columns: [{ width: 32 }, { width: 55 }],
       data: [
-        [{ value: 'Tilmaan', fontWeight: 'bold' }, { value: 'Faahfaahin', fontWeight: 'bold' }],
-        [{ value: 'Magaca sheet-ka' }, { value: 'Ku geli xogta sheet-ka la yidhaahdo "Daawooyin".' }],
-        [{ value: 'Meelaha qasabka ah' }, { value: 'Magaca dawada, Nooca, Batch, Tirada, Taariikhda dhicitaanka.' }],
-        [{ value: 'Meelaha ikhtiyaariga ah' }, { value: 'Xoogga, Keene, Qiimaha iibka.' }],
-        [{ value: 'Taariikhda dhicitaanka' }, { value: 'YYYY-MM (bil kaliya = maalinta ugu dambeysa) ama YYYY-MM-DD.' }],
-        [{ value: 'Tusaale 1' }, { value: 'Amoxicillin | 500mg | Kabsul (Capsule) | AMX-01 | 20 | 2027-02 | SomMed | 1.5' }],
-        [{ value: 'Tusaale 2' }, { value: 'Hydrocortisone | 1% | Boomaato / Kareem (Cream) | HYD-10 | 10 | 2027-06-15 | |' }],
-        [{ value: 'Ogeysiis' }, { value: 'Waxba lama kaydinayo ilaa aad dib u eegto preview-ga oo aad gujiso Xaqiiji.' }],
+        [{ value: 'Instructions', fontWeight: 'bold' }, { value: 'Details', fontWeight: 'bold' }],
+        [{ value: 'Sheet name' }, { value: 'Enter your data in the "Medicines" sheet.' }],
+        [{ value: 'Required fields' }, { value: 'Medicine name, Form, Batch, Quantity, Expiry date.' }],
+        [{ value: 'Optional fields' }, { value: 'Strength, Supplier, Purchase price.' }],
+        [{ value: 'Expiry date' }, { value: 'YYYY-MM (month only = last day) or YYYY-MM-DD.' }],
+        [{ value: 'Example 1' }, { value: 'Amoxicillin | 500mg | Capsule | AMX-01 | 20 | 2027-02 | SomMed | 1.5' }],
+        [{ value: 'Example 2' }, { value: 'Hydrocortisone | 1% | Ointment / cream | HYD-10 | 10 | 2027-06-15 | |' }],
+        [{ value: 'Note' }, { value: 'Nothing is saved until you review the preview and select Confirm.' }],
       ],
     },
   ];
@@ -109,23 +110,38 @@ async function buildTemplateWorkbook() {
 
 async function parseExcelForPreview({ buffer, pharmacyId }) {
   let rawRows;
+  let sheetName = SHEET_NAME;
   try {
     rawRows = await readSheet(buffer, SHEET_NAME);
   } catch (err) {
     if (err instanceof SheetNotFoundError || /not found/i.test(String(err?.message || ''))) {
+      try {
+        rawRows = await readSheet(buffer, LEGACY_SHEET_NAME);
+        sheetName = LEGACY_SHEET_NAME;
+      } catch (legacyErr) {
+        if (legacyErr instanceof SheetNotFoundError || /not found/i.test(String(legacyErr?.message || ''))) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'SHEET_NOT_FOUND',
+            message: `Sheet "${SHEET_NAME}" not found in workbook (legacy "${LEGACY_SHEET_NAME}" is also supported)`,
+          };
+        }
+        return {
+          ok: false,
+          status: 400,
+          error: 'INVALID_EXCEL',
+          message: 'Could not read Excel (.xlsx) file',
+        };
+      }
+    } else {
       return {
         ok: false,
         status: 400,
-        error: 'SHEET_NOT_FOUND',
-        message: `Sheet "${SHEET_NAME}" not found in workbook`,
+        error: 'INVALID_EXCEL',
+        message: 'Could not read Excel (.xlsx) file',
       };
     }
-    return {
-      ok: false,
-      status: 400,
-      error: 'INVALID_EXCEL',
-      message: 'Could not read Excel (.xlsx) file',
-    };
   }
 
   if (!Array.isArray(rawRows) || rawRows.length === 0) {
@@ -133,7 +149,7 @@ async function parseExcelForPreview({ buffer, pharmacyId }) {
       ok: false,
       status: 400,
       error: 'EMPTY_EXCEL',
-      message: `Sheet "${SHEET_NAME}" is empty`,
+        message: `Sheet "${sheetName}" is empty`,
     };
   }
 
@@ -146,7 +162,7 @@ async function parseExcelForPreview({ buffer, pharmacyId }) {
       ok: false,
       status: 400,
       error: 'MISSING_COLUMNS',
-      message: `Missing required columns in "${SHEET_NAME}": ${missingCols.join(', ')}`,
+      message: `Missing required columns in "${sheetName}": ${missingCols.join(', ')}`,
     };
   }
 

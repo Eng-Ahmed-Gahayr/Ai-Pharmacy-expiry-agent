@@ -65,8 +65,9 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] S9 "Tiri kaydka" batch count screen, live low-stock ("Wuu sii dhammaanayaa") alerts clearing on restock, and last count date
 - [x] F6 Home redesign with theme variables (blue #1D4ED8 primary, violet #6D28D9 AI only), greeting, 3 big numbers, Sawir daawo CTA, top 5 actions, 5-line summary
 - [x] S10 Admin branch creation under existing Pro pharmacy (no new owner email), clear branch-limit messages, and violet-for-AI polish
-- [x] F8 Prevent browser auto-translation (`lang="so"`, `translate="no"`, `meta name="google" content="notranslate"`)
+- [x] F8 Prevent browser auto-translation (`lang="en"`, `translate="no"`, `meta name="google" content="notranslate"`)
 - [x] F7 App-wide AI-first website workspace (public AI landing page with top-right sign-in; open the real Kaaliye page first after sign-in; one assistant surface; dark navy and blue system; 4 nav items; alerts bell; Shaqaale and Laamaha in profile menu; existing workflows preserved)
+- [x] F9 English user interface and assistant responses across the public landing page, authenticated workspace, alerts, drafts, and admin screens; preserve all medicine names as entered
 
 ## 4. Testing (also after every task above)
 - [x] T1 API tests: validation, duplicates, dates around midnight

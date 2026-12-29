@@ -328,7 +328,7 @@ function createApp() {
       if (req.user.pharmacyIds.length >= (account.branchLimit || 1)) {
         return res.status(409).json({
           error: 'BRANCH_LIMIT_REACHED',
-          message: `Waxaad gaadhay xadka laamaha ee qorshahaaga (${req.user.pharmacyIds.length}/${account.branchLimit || 1}).`,
+          message: `You have reached your plan’s branch limit (${req.user.pharmacyIds.length}/${account.branchLimit || 1}).`,
         });
       }
       createdBranch = await Pharmacy.create({
@@ -359,7 +359,7 @@ function createApp() {
         await Pharmacy.deleteOne({ _id: createdBranch._id, accountPharmacyId: account._id });
         return res.status(409).json({
           error: 'BRANCH_LIMIT_REACHED',
-          message: `Waxaad gaadhay xadka laamaha ee qorshahaaga (${account.branchLimit || 1}/${account.branchLimit || 1}).`,
+          message: `You have reached your plan’s branch limit (${account.branchLimit || 1}/${account.branchLimit || 1}).`,
         });
       }
       const owner = await User.findById(req.user.id).lean();
@@ -619,7 +619,7 @@ function createApp() {
       if (account.subscriptionPlan !== 'pro') {
         return res.status(403).json({
           error: 'PRO_REQUIRED',
-          message: 'Qorshaha Pro ayaa loo baahan yahay si laan loogu daro farmashigan.',
+          message: 'The Pro plan is required to add a branch to this pharmacy.',
         });
       }
 
@@ -630,7 +630,7 @@ function createApp() {
       if (currentCount >= limit) {
         return res.status(409).json({
           error: 'BRANCH_LIMIT_REACHED',
-          message: `Waxaad gaadhay xadka laamaha ee qorshahaaga (${currentCount}/${limit}).`,
+          message: `You have reached your plan’s branch limit (${currentCount}/${limit}).`,
         });
       }
 
@@ -663,7 +663,7 @@ function createApp() {
           createdBranch = null;
           return res.status(409).json({
             error: 'BRANCH_LIMIT_REACHED',
-            message: `Waxaad gaadhay xadka laamaha ee qorshahaaga (${limit}/${limit}).`,
+            message: `You have reached your plan’s branch limit (${limit}/${limit}).`,
           });
         }
       }
@@ -1083,7 +1083,7 @@ function createApp() {
           previousQuantity: prevQty,
           newQuantity: newQty,
           source: 'user',
-          note: entry.note || 'Tiri kaydka',
+          note: entry.note || 'Stock count',
         });
         logs.push({
           id: String(log._id),
@@ -1656,7 +1656,7 @@ function createApp() {
     }
   });
 
-  // Agent daily Somali summary (A2)
+  // Agent daily English summary (A2)
   app.get('/api/agent/summary', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
     try {
       const summary = await DailySummary.findOne({ pharmacyId: req.user.pharmacyId })
@@ -1761,7 +1761,7 @@ function createApp() {
         if (image && !hasBarcode) {
           return res.status(400).json({
             error: 'BARCODE_BROWSER_DECODE_REQUIRED',
-            message: 'Sawirka chat-ka marka hore browser-ka kaga akhri barcode-ka; sawirku AI-ga looma gudbin karo.',
+            message: 'Decode the chat image barcode in the browser first; the image cannot be sent to the AI.',
           });
         }
         if (!message && !image && !hasBarcode) {
@@ -1773,13 +1773,13 @@ function createApp() {
 
         if (hasBarcode) {
           if (isUnpaid) {
-            return res.status(403).json({ error: 'PAYMENT_REQUIRED', message: 'Akoonku waa akhris kaliya. Ma samayn kartid qabyo cusub.' });
+            return res.status(403).json({ error: 'PAYMENT_REQUIRED', message: 'The account is read-only. You cannot create new drafts.' });
           }
           const scan = parseBarcodeScan(barcodeInput, barcodeFormat);
           if (!scan.ok) {
             const messageText = scan.error === 'INVALID_BARCODE_CHECK_DIGIT'
-              ? 'Lambarka barcode-ku ma gudbin hubinta digit-ka.'
-              : 'Lambarka barcode-ku sax ma aha.';
+              ? 'The barcode failed its check digit.'
+              : 'The barcode is invalid.';
             return res.status(400).json({ error: scan.error, message: messageText });
           }
 
@@ -1797,10 +1797,10 @@ function createApp() {
             expiryDate: scan.expiryDate,
           });
           if (checked.barcodeError) {
-            return res.status(400).json({ error: 'INVALID_BARCODE', message: 'Lambarka barcode-ku sax ma aha.' });
+            return res.status(400).json({ error: 'INVALID_BARCODE', message: 'The barcode is invalid.' });
           }
           if (checked.barcodeCheckDigitError) {
-            return res.status(400).json({ error: 'INVALID_BARCODE_CHECK_DIGIT', message: 'Lambarka barcode-ku ma gudbin hubinta digit-ka.' });
+            return res.status(400).json({ error: 'INVALID_BARCODE_CHECK_DIGIT', message: 'The barcode failed its check digit.' });
           }
           const proposal = await AgentProposal.create({
             pharmacyId,
@@ -1815,10 +1815,10 @@ function createApp() {
           });
           const formatted = formatProposal(proposal.toObject());
           const reply = med
-            ? 'Barcode-ka waa la akhriyey, dawadii farmashigan ayaana la helay. Magaca, nooca iyo xoogga waa la buuxiyey. Buuxi meelaha maqan ee batch-ka, tirada iyo taariikhda dhicitaanka, kadib guji Xaqiiji.'
+            ? 'Barcode decoded; a medicine in this pharmacy was found. Name, form, and strength were filled in. Complete the missing batch, quantity, and expiry details, then select Confirm.'
             : catalogueEntry
-              ? 'Barcode-ka waxaa laga helay buugga dawooyinka wadaagga. Magaca, nooca iyo xoogga waa la buuxiyey — Hubi magaca. Buuxi batch-ka, tirada iyo taariikhda dhicitaanka, kadib guji Xaqiiji.'
-              : 'Barcode-kan farmashigan kuma kaydsana. Magaca dawada hal mar geli, kadib buuxi nooca iyo meelaha batch-ka, tirada iyo taariikhda dhicitaanka ee maqan. Guji Xaqiiji markaad hubiso.';
+              ? 'Barcode found in the shared medicine catalogue. Name, form, and strength were filled in — verify the name. Complete the batch, quantity, and expiry details, then select Confirm.'
+              : 'This barcode is not saved at this pharmacy. Enter the medicine name once, then complete the form and any missing batch, quantity, and expiry details. Review everything and select Confirm.';
           return res.json({
             ok: true,
             provider: 'barcode',
@@ -1945,7 +1945,7 @@ function createApp() {
             const ranked = rankDailyPriorities(all);
             return {
               dataAsPassiveRecords: true,
-              rule: 'For <= 7 days (including expired): NEVER suggest selling; say "Ka saar, farmasiiste ha hubiyo". For 8-90 days: say "Farmasiistuhu ha go\'aamiyo: iibi hore ama celi".',
+              rule: 'For <= 7 days (including expired): NEVER suggest selling; say "Remove; pharmacist review required". For 8-90 days: say "Pharmacist decision: sell first or return".',
               counts: ranked.counts,
               totalValue: ranked.totalValue,
               missingPrice: ranked.missingPrice,
@@ -2057,7 +2057,7 @@ function createApp() {
             return {
               ok: true,
               saved: false,
-              message: 'Draft card(s) created. Nothing is saved until the user clicks Xaqiiji.',
+              message: 'Draft card(s) created. Nothing is saved until the user selects Confirm.',
               drafts: summaryForModel,
               _drafts: createdDrafts,
             };
@@ -2129,7 +2129,7 @@ function createApp() {
             return {
               ok: true,
               saved: false,
-              message: 'Draft card created. Nothing is modified until the user clicks Xaqiiji.',
+              message: 'Draft card created. Nothing is modified until the user selects Confirm.',
               draft: {
                 draftId: formatted.id,
                 medicineName: target.medicineName,
@@ -2198,7 +2198,7 @@ function createApp() {
             return {
               ok: true,
               saved: false,
-              message: 'Restock request draft created. Nothing is ordered or added to stock until the user clicks Xaqiiji.',
+              message: 'Restock request draft created. Nothing is ordered or added to stock until the user selects Confirm.',
               draft: {
                 draftId: formatted.id,
                 medicineName: medicine.name,
@@ -2217,10 +2217,10 @@ function createApp() {
         const result = await runAgentChatTurn({ messages: history, message, image, executeTool });
         if (!result.ok) {
           const fallbackReplies = {
-            not_configured: 'Kaaliyaha AI lama habayn. Foomamka caadiga ah ee app-ka way shaqaynayaan.',
-            rate_limited: 'Xadka codsiyada AI-ga (429) ayaa la gaadhay. Fadlan waxyar sug oo mar kale isku day — foomamka caadiga ah way shaqaynayaan.',
-            overloaded: `Adeegga AI-ga hadda wuu mashquulsan yahay (${result.status || 503}). Fadlan daqiiqad kadib isku day — foomamka caadiga ah way shaqaynayaan.`,
-            timeout: 'Adeegga AI-ga wuu daahay oo waqtigii ayaa ka dhammaaday. Fadlan mar kale isku day — foomamka caadiga ah way shaqaynayaan.',
+            not_configured: 'The AI assistant is not configured. Standard app forms are still available.',
+            rate_limited: 'The AI request limit (429) was reached. Wait a moment and try again; standard forms are still available.',
+            overloaded: `The AI service is busy right now (${result.status || 503}). Try again in a moment; standard forms are still available.`,
+            timeout: 'The AI service timed out. Please try again; standard forms are still available.',
           };
           const statusSuffix = result.status ? ` (HTTP ${result.status})` : '';
           return res.json({
@@ -2229,7 +2229,7 @@ function createApp() {
             status: result.status || null,
             provider: result.provider || getConfig().llmProvider,
             usage: result.usage || { inputTokens: 0, outputTokens: 0 },
-            reply: fallbackReplies[result.reason] || `Kaaliyaha AI wuu fashilmay${statusSuffix}. Foomamka caadiga ah ee app-ka way shaqaynayaan.`,
+            reply: fallbackReplies[result.reason] || `The AI assistant failed${statusSuffix}. Standard app forms are still available.`,
             drafts: result.drafts || [],
             toolCalls: result.toolCalls || [],
           });
@@ -2456,7 +2456,7 @@ function createApp() {
       if (proposal.kind === 'restock_request') {
         const requestedQuantity = Number(proposal.payload?.requestedQuantity);
         if (!Number.isInteger(requestedQuantity) || requestedQuantity < 1 || requestedQuantity > 1000000) {
-          return res.status(400).json({ error: 'MISSING_FIELDS', missingFields: ['requestedQuantity'], message: 'Geli tirada la codsanayo ka hor Xaqiiji.' });
+          return res.status(400).json({ error: 'MISSING_FIELDS', missingFields: ['requestedQuantity'], message: 'Enter the requested quantity before confirming.' });
         }
         const medicine = await Medicine.findOne({
           _id: proposal.payload?.medicineId,

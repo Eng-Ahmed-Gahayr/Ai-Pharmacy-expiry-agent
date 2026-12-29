@@ -7,14 +7,14 @@ const { logError } = require('./errors');
 function buildAlertMessage(medicineName, batchNo, expiryDate, lvl, days) {
   const dateStr = formatUtcDate(expiryDate);
   if (lvl === 'expired') {
-    return `${medicineName} (Batch ${batchNo}) wuu dhacay ${dateStr} (${Math.abs(days)} maalmood dhaafay). Ka saar, farmasiiste ha hubiyo.`;
+    return `${medicineName} (Batch ${batchNo}) expired on ${dateStr} (${Math.abs(days)} days ago). Remove; pharmacist review required.`;
   }
   const advice = expiryRecommendation(days);
-  return `${medicineName} (Batch ${batchNo}) wuxuu dhacayaa ${dateStr} (${days} maalmood haray, heerka ${lvl} maalmood).${advice ? ` ${advice}.` : ''}`;
+  return `${medicineName} (Batch ${batchNo}) expires on ${dateStr} (${days} days left; ${lvl}-day threshold).${advice ? ` ${advice}.` : ''}`;
 }
 
 function buildLowStockAlertMessage(medicineName, availableQuantity, threshold) {
-  return `Kaydka ${medicineName} wuu sii dhammaanayaa: ${availableQuantity} xabbo ayaa la heli karaa, xadka digniintuna waa ${threshold}.`;
+  return `Stock for ${medicineName} is running low: ${availableQuantity} units are available and the alert threshold is ${threshold}.`;
 }
 
 // Run deterministic expiry checks for one pharmacy or all active pharmacies.
@@ -67,7 +67,7 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
         if (lvl === 'normal') continue;
 
         const med = medById.get(String(b.medicineId));
-        const medName = med ? (med.strength ? `${med.name} ${med.strength}` : med.name) : 'Daawo';
+        const medName = med ? (med.strength ? `${med.name} ${med.strength}` : med.name) : 'Medicine';
         const message = buildAlertMessage(medName, b.batchNo, b.expiryDate, lvl, days);
 
         // Insert only if no alert exists yet for (batchId, level, expiryDate).
@@ -101,8 +101,8 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
           const emailRes = await sendAlertEmail({
             to: pharmacy.alertEmail || '',
             subject: lvl === 'expired'
-              ? `DIGNIIN DHACAY: ${medName} (${b.batchNo})`
-              : `Digniin dhicitaan (${lvl} maalmood): ${medName}`,
+              ? `EXPIRED ALERT: ${medName} (${b.batchNo})`
+              : `Expiry alert (${lvl} days): ${medName}`,
             text: message,
           });
           await Alert.updateOne(
@@ -164,7 +164,7 @@ async function runExpiryJob({ now = new Date(), pharmacyId = null, recordJobRun 
         if (sendEmails) {
           const emailRes = await sendAlertEmail({
             to: pharmacy.alertEmail || '',
-            subject: `Digniin kayd hoose: ${medicineName}`,
+            subject: `Low-stock alert: ${medicineName}`,
             text: message,
           });
           await StockAlert.updateOne(

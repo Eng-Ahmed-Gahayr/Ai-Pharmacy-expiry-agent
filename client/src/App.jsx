@@ -62,6 +62,7 @@ export default function App() {
         setPharmacy(data.pharmacy);
         setBranches(data.branches || []);
         setPage(data.user.role === 'admin' ? 'admin' : 'agent');
+        if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
         if (!getActivePharmacyId() && data.pharmacy?.id) setActivePharmacyId(data.pharmacy.id);
         if (data.integrations) setIntegrations(data.integrations);
       })
@@ -101,6 +102,7 @@ export default function App() {
     setAgentInitialMessage(pendingAgentMessage);
     setPendingAgentMessage('');
     setShowLogin(false);
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
     apiRequest('/auth/me')
       .then(me => {
         setPharmacy(me.pharmacy);
@@ -139,7 +141,7 @@ export default function App() {
   }
 
   function askAgentToRestock(item) {
-    setAgentInitialMessage(`Kaydka ${item.name}${item.strength ? ` ${item.strength}` : ''} waa ${item.availableQuantity} xabbo; xadka digniintu waa ${item.lowStockThreshold}. Ii diyaari qabyo dib-u-buuxin. Ha qiyaasin tirada la codsanayo; i weydii.`);
+    setAgentInitialMessage(`Available stock for ${item.name}${item.strength ? ` ${item.strength}` : ''} is ${item.availableQuantity} units; the alert threshold is ${item.lowStockThreshold}. Prepare a restock request draft. Do not guess the requested quantity; ask me for it.`);
     navigate('agent');
   }
 

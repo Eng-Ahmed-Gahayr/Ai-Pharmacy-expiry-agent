@@ -78,7 +78,7 @@ export default function StockPage({ user, disabled, onChanged, onRestockAsk }) {
         if (raw === undefined || raw === '') continue;
         const parsed = Number(raw);
         if (!Number.isInteger(parsed) || parsed < 0) {
-          setError(`${item.name} (${b.batchNo}): ${SO.stock.remainingLabel} waa inay noqotaa tiro dhan >= 0.`);
+          setError(`${item.name} (${b.batchNo}): ${SO.stock.rejected}`);
           return;
         }
         entries.push({

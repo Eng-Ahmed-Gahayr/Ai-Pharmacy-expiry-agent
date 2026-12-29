@@ -65,8 +65,8 @@ function report(batches, now = new Date(), thresholds = [7, 30, 60, 90]) {
   };
 }
 
-const ACTION_REMOVE_TEXT = 'Ka saar, farmasiiste ha hubiyo';
-const ACTION_DECIDE_TEXT = "Farmasiistuhu ha go'aamiyo: iibi hore ama celi";
+const ACTION_REMOVE_TEXT = 'Remove; pharmacist review required';
+const ACTION_DECIDE_TEXT = 'Pharmacist decision: sell first or return';
 
 function expiryRecommendation(days) {
   if (days <= 7) return ACTION_REMOVE_TEXT;

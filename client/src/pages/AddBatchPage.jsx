@@ -4,6 +4,8 @@ import { apiRequest, downloadFile } from '../api';
 import { decodeBarcodeImage } from '../barcodeReader';
 import { SO } from '../so';
 
+const OTHER_CATEGORY = 'Other';
+
 // Client-side preview only; authoritative calculation always runs on the server (server/expiry.js).
 function previewExpiry(text) {
   const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(String(text || '').trim());
@@ -58,7 +60,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
   const [invErr, setInvErr] = useState('');
 
   const resolvedPreview = previewExpiry(expiryDate);
-  const isCustomCategory = categorySelect === 'Kale';
+  const isCustomCategory = categorySelect === OTHER_CATEGORY;
   const finalCategory = isCustomCategory ? customCategory.trim() : categorySelect;
 
   useEffect(() => {
@@ -141,7 +143,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           setCategorySelect(result.medicine.category);
           setCustomCategory('');
         } else {
-          setCategorySelect('Kale');
+          setCategorySelect(OTHER_CATEGORY);
           setCustomCategory(result.medicine.category);
         }
         setBarcodeMsg(result.source === 'catalogue' ? SO.addBatch.barcode.catalogueFound : SO.addBatch.barcode.found);
@@ -220,7 +222,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       if (d.category) {
         if (SO.addBatch.categories.includes(d.category)) setCategorySelect(d.category);
         else {
-          setCategorySelect('Kale');
+          setCategorySelect(OTHER_CATEGORY);
           setCustomCategory(d.category);
         }
       }
@@ -621,7 +623,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
             >
               <option value="" disabled>{SO.addBatch.categoryChoose}</option>
               {SO.addBatch.categories.map(c => (
-                <option key={c} value={c}>{c === 'Kale' ? SO.addBatch.categoryOther : c}</option>
+                <option key={c} value={c}>{c === OTHER_CATEGORY ? SO.addBatch.categoryOther : c}</option>
               ))}
             </select>
           </div>

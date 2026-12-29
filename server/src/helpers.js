@@ -113,7 +113,7 @@ async function getMedicineStock(pharmacyId, { now = new Date() } = {}) {
       availableQuantity,
       lowStockThreshold,
       needsRestock,
-      statusMessage: needsRestock ? 'Wuu sii dhammaanayaa' : '',
+      statusMessage: needsRestock ? 'Low stock' : '',
       lastCountedAt: lastCountByMedicine.get(id) || null,
       batches: batchesByMedicine.get(id) || [],
     };
@@ -202,12 +202,12 @@ function detectStrengthConflict(medicineName, strength) {
     conflict: true,
     nameStrengths: nameTokens,
     fieldStrengths: fieldTokens,
-    message: `Xoogga la sawiray (${fieldStr}) wuxuu ka duwan yahay kan magaca ku qoran (${nameStr}). Fadlan hubi kan saxda ah; labadaba lama kaydinayo.`,
+    message: `The scanned strength (${fieldStr}) differs from the saved medicine strength (${nameStr}). Check which one is correct; both will not be saved.`,
   };
 }
 
 function buildLowStockAlertMsg(medicineName, availableQuantity, threshold) {
-  return `Kaydka ${medicineName} wuu sii dhammaanayaa: ${availableQuantity} xabbo ayaa la heli karaa, xadka digniintuna waa ${threshold}.`;
+  return `Stock for ${medicineName} is running low: ${availableQuantity} units are available and the alert threshold is ${threshold}.`;
 }
 
 // Live alert reader shared by GET /api/alerts, GET /api/dashboard, and chat list_alerts.
@@ -562,7 +562,7 @@ async function createBatchRecord({ pharmacyId, pharmacy, userId, input, source =
       previousQuantity: 0,
       newQuantity: draft.quantity,
       source,
-      note: draft.supplier ? `Keene: ${draft.supplier}` : '',
+      note: draft.supplier ? `Supplier: ${draft.supplier}` : '',
     });
   }
 
@@ -589,16 +589,16 @@ async function applyStockAction({ pharmacyId, userId, batchId, type, quantity, n
   if (type === 'sold') {
     const soldQuantity = Number(quantity);
     if (!Number.isInteger(soldQuantity) || soldQuantity < 1) {
-      return { ok: false, status: 400, error: 'VALIDATION_ERROR', message: 'Tirada la iibiyey waa inay noqotaa tiro dhan oo ka weyn eber.' };
+      return { ok: false, status: 400, error: 'VALIDATION_ERROR', message: 'The sold quantity must be a whole number greater than zero.' };
     }
     if (batch.status !== 'active') {
-      return { ok: false, status: 400, error: 'BATCH_NOT_ACTIVE', message: 'Batch-kan hadda kayd firfircoon kuma jiro.' };
+      return { ok: false, status: 400, error: 'BATCH_NOT_ACTIVE', message: 'This batch is not currently active.' };
     }
     if (daysLeft(batch.expiryDate, new Date()) < 0) {
-      return { ok: false, status: 400, error: 'EXPIRED_BATCH', message: 'Batch dhacay lagama diiwaangelin karo iib.' };
+      return { ok: false, status: 400, error: 'EXPIRED_BATCH', message: 'An expired batch cannot be recorded as a sale.' };
     }
     if (soldQuantity > prevQty) {
-      return { ok: false, status: 400, error: 'INSUFFICIENT_STOCK', message: 'Tirada la iibiyey waxay ka badan tahay tirada batch-ka ku jirta.' };
+      return { ok: false, status: 400, error: 'INSUFFICIENT_STOCK', message: 'The sold quantity exceeds the quantity in this batch.' };
     }
 
     const updated = await Batch.findOneAndUpdate(
@@ -607,7 +607,7 @@ async function applyStockAction({ pharmacyId, userId, batchId, type, quantity, n
       { returnDocument: 'after' }
     );
     if (!updated) {
-      return { ok: false, status: 409, error: 'STOCK_CHANGED', message: 'Kaydku wuu isbeddelay. Dib u cusboonaysii batch-ka oo mar kale hubi.' };
+      return { ok: false, status: 409, error: 'STOCK_CHANGED', message: 'Stock changed. Refresh the batch and review it again.' };
     }
     newQty = updated.quantity;
     if (newQty === 0) {
@@ -712,10 +712,10 @@ function filterReportItems(items, { level: lvlFilter, from, to, category, suppli
 
 function buildSupplierReturnDraft(batches, { supplier = '', pharmacyName = '' } = {}) {
   const cleanSupplier = String(supplier || batches[0]?.supplier || '').trim();
-  const safePharmacy = String(pharmacyName || 'Farmashiga').trim();
+  const safePharmacy = String(pharmacyName || 'The pharmacy').trim();
   const lines = [
-    `Asc ${cleanSupplier || 'keenaha'},`,
-    `Waxaan nahay ${safePharmacy}. Waxaan jeclaan lahayn inaan kala hadalno soo celinta ama beddelka dawooyinkan:`,
+    `Hello ${cleanSupplier || 'supplier'},`,
+    `We are ${safePharmacy}. We would like to discuss returning or exchanging these medicines:`,
   ];
   let totalKnownValue = 0;
   let missingPrice = 0;
@@ -723,16 +723,16 @@ function buildSupplierReturnDraft(batches, { supplier = '', pharmacyName = '' } 
   for (const b of batches) {
     const valStr = b.purchasePrice != null
       ? ` ($${(b.quantity * b.purchasePrice).toFixed(2)})`
-      : ' (qiimo aan ku qornayn)';
+      : ' (no price recorded)';
     if (b.purchasePrice != null) totalKnownValue += b.quantity * b.purchasePrice;
     else missingPrice += 1;
-    const label = b.isExpired ? 'DHACAY' : `${b.days} maalmood haray`;
-    lines.push(`- ${b.medicineName}${b.strength ? ' ' + b.strength : ''} | Batch: ${b.batchNo} | Tiro: ${b.quantity} | Dhacaya: ${b.expiryDate} (${label})${valStr}`);
+    const label = b.isExpired ? 'EXPIRED' : `${b.days} days left`;
+    lines.push(`- ${b.medicineName}${b.strength ? ' ' + b.strength : ''} | Batch: ${b.batchNo} | Quantity: ${b.quantity} | Expires: ${b.expiryDate} (${label})${valStr}`);
   }
   if (totalKnownValue > 0) {
-    lines.push(`Wadarta qiimaha la yaqaan: $${totalKnownValue.toFixed(2)}${missingPrice > 0 ? ` (${missingPrice} batch qiimo ma leh)` : ''}.`);
+    lines.push(`Known total value: $${totalKnownValue.toFixed(2)}${missingPrice > 0 ? ` (${missingPrice} batches have no price)` : ''}.`);
   }
-  lines.push('Fadlan nala soo xidhiidh si aan u xaqiijinno tallaabada xigta. Mahadsanid.');
+  lines.push('Please contact us to confirm the next step. Thank you.');
   const message = lines.join('\n');
   return {
     supplier: cleanSupplier,
@@ -745,15 +745,15 @@ function buildSupplierReturnDraft(batches, { supplier = '', pharmacyName = '' } 
 
 function buildPriorityTemplateExplanation(ranked) {
   if (!ranked.items || ranked.items.length === 0) {
-    return 'Maanta ma jiraan batch-yo dhacay ama 90 maalmood gudahood dhacaya. Si caadi ah u sii wad la socodka.';
+    return 'No batches are expired or due to expire within 90 days today. Continue routine monitoring.';
   }
   const top = ranked.items.slice(0, 4).map(i => {
     const verb = i.days <= 7 || i.action === 'remove'
       ? ACTION_REMOVE_TEXT
       : ACTION_DECIDE_TEXT;
-    return `- ${i.medicineName} (${i.batchNo}): ${verb} — ${i.days < 0 ? Math.abs(i.days) + ' maalmood dhaafay' : i.days + ' maalmood haray'}${i.value > 0 ? `, $${i.value.toFixed(2)}` : ''}.`;
+    return `- ${i.medicineName} (${i.batchNo}): ${verb} — ${i.days < 0 ? Math.abs(i.days) + ' days ago' : i.days + ' days left'}${i.value > 0 ? `, $${i.value.toFixed(2)}` : ''}.`;
   });
-  return [`Mudnaanta maanta (${ranked.items.length} batch):`, ...top].join('\n');
+  return [`Today’s priorities (${ranked.items.length} batches):`, ...top].join('\n');
 }
 
 module.exports = {

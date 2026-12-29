@@ -679,7 +679,7 @@ describe('A1-A3 & S1: Agent Summary, Confirmed Proposals, Photo Scan', () => {
     });
     assert.equal(unconf.status, 200);
     assert.equal(unconf.data.summary.source, 'not_configured');
-    assert.ok(unconf.data.summary.summaryText.includes('Soo koobista maanta'));
+    assert.ok(unconf.data.summary.summaryText.includes('Today’s summary'));
 
     // Simulate 429 rate limit
     setGeminiFetch(async () => ({ status: 429, ok: false }));
@@ -861,7 +861,7 @@ describe('A4-A5: Kaaliye Somali Chat with Mocked Gemini', () => {
     assert.equal(unconf.status, 200);
     assert.equal(unconf.data.ok, false);
     assert.equal(unconf.data.reason, 'not_configured');
-    assert.ok(unconf.data.reply.includes('foomamka') || unconf.data.reply.includes('Foomamka'));
+    assert.ok(unconf.data.reply.includes('Standard app forms'));
 
     setGeminiFetch(async () => ({ status: 429, ok: false }));
     const rl = await api('/api/agent/chat', {
@@ -872,7 +872,7 @@ describe('A4-A5: Kaaliye Somali Chat with Mocked Gemini', () => {
     assert.equal(rl.status, 200);
     assert.equal(rl.data.ok, false);
     assert.equal(rl.data.reason, 'rate_limited');
-    assert.ok(rl.data.reply.includes('Xadka'));
+    assert.ok(rl.data.reply.includes('request limit'));
     setGeminiFetch(null);
   });
 
@@ -1169,7 +1169,7 @@ describe('A4-A5: Kaaliye Somali Chat with Mocked Gemini', () => {
         body: { barcode: unknownGtin, barcodeFormat: 'EAN_13' },
       });
       assert.equal(unknown.status, 200);
-      assert.ok(unknown.data.reply.includes('Magaca dawada hal mar geli'));
+      assert.ok(unknown.data.reply.includes('Enter the medicine name once'));
       assert.equal(unknown.data.drafts[0].payload.barcode, unknownGtin);
       assert.ok(unknown.data.drafts[0].missingFields.includes('medicineName'));
       assert.equal(await Medicine.findOne({ pharmacyId: pharmA.id, barcode: unknownGtin }).lean(), null);
@@ -1706,7 +1706,7 @@ describe('Items 4-6: Daily Priorities, Supplier Return Draft, Invoice Photo Impo
     const exp = await api('/api/priorities?explain=true', { token: ownerAToken });
     assert.equal(exp.status, 200);
     assert.equal(exp.data.source, 'not_configured');
-    assert.ok(exp.data.explanation.includes('Ka saar'));
+    assert.ok(exp.data.explanation.includes('Remove; pharmacist review required'));
   });
 
   it('builds a real Somali supplier return message draft with wa.me link and scopes by pharmacyId', async () => {
@@ -1910,7 +1910,7 @@ describe('S5: Shared Barcode Catalogue', () => {
     });
     assert.equal(proposal.status, 200);
     assert.equal(proposal.data.drafts[0].barcodeSource, 'catalogue');
-    assert.ok(proposal.data.reply.includes('Hubi magaca'));
+    assert.ok(proposal.data.reply.includes('verify the name'));
     assert.equal(proposal.data.drafts[0].payload.medicineName, 'Corrected Shared Name');
     assert.equal(proposal.data.drafts[0].payload.strength, '20mg');
     assert.equal(proposal.data.drafts[0].payload.category, 'Sharoobo (Syrup)');
@@ -2508,7 +2508,7 @@ describe('S6-S7: Pro branches, low-stock alerts, and restock requests', () => {
     assert.ok(lowAlert);
     assert.equal(lowAlert.availableQuantity, 4);
     assert.equal(lowAlert.threshold, 10);
-    assert.match(lowAlert.message, /4 xabbo/);
+    assert.match(lowAlert.message, /4 units/);
 
     const otherPharmacyMedicine = await Medicine.findById(batchB1.medicineId).lean();
     assert.ok(otherPharmacyMedicine);
@@ -2776,10 +2776,10 @@ describe('STEP 1: Live Consistency, Expiry Wording, Strength Conflict', () => {
     assert.ok(d5);
     assert.ok(d20);
     assert.equal(d5.action, 'remove');
-    assert.equal(d5.recommendation, 'Ka saar, farmasiiste ha hubiyo');
+    assert.equal(d5.recommendation, 'Remove; pharmacist review required');
     assert.equal(d20.action, 'pharmacist_decide');
-    assert.equal(d20.recommendation, "Farmasiistuhu ha go'aamiyo: iibi hore ama celi");
-    assert.ok(prio.data.explanation.includes('Ka saar, farmasiiste ha hubiyo'));
+    assert.equal(d20.recommendation, 'Pharmacist decision: sell first or return');
+    assert.ok(prio.data.explanation.includes('Remove; pharmacist review required'));
   });
 
   it('blocks saving conflicting strengths and asks on scan without saving both', async () => {
@@ -2932,7 +2932,7 @@ describe('STEP 2: Tiri kaydka and Low-Stock UX', () => {
     const medStockLow = countLow.data.items.find(i => i.id === String(med._id));
     assert.equal(medStockLow.availableQuantity, 7);
     assert.equal(medStockLow.needsRestock, true);
-    assert.equal(medStockLow.statusMessage, 'Wuu sii dhammaanayaa');
+    assert.equal(medStockLow.statusMessage, 'Low stock');
     assert.ok(medStockLow.lastCountedAt);
     assert.equal(medStockLow.batches.some(b => b.id === String(bRemoved._id)), false);
     assert.equal(medStockLow.batches.some(b => b.id === String(bExpired._id)), true);
@@ -2952,7 +2952,7 @@ describe('STEP 2: Tiri kaydka and Low-Stock UX', () => {
     const alertsLow = await api('/api/alerts?level=low_stock', { token: ownerAToken });
     const matchingLow = alertsLow.data.items.filter(a => a.medicineId === String(med._id));
     assert.equal(matchingLow.length, 1);
-    assert.ok(matchingLow[0].message.includes('wuu sii dhammaanayaa'));
+    assert.ok(matchingLow[0].message.includes('running low'));
 
     // Dashboard exposes low-stock item & lastCountedAt
     const dash = await api('/api/dashboard', { token: ownerAToken });
@@ -3031,7 +3031,7 @@ describe('QA: Admin Branch Creation, Multi-Branch Isolation, Limits, and Unpaid 
     });
     assert.equal(adminOver.status, 409);
     assert.equal(adminOver.data.error, 'BRANCH_LIMIT_REACHED');
-    assert.match(adminOver.data.message, /xadka laamaha/i);
+    assert.match(adminOver.data.message, /branch limit/i);
 
     const qaOwnerUser = await User.findOne({ email: 'qaowner@test.local' }).lean();
     assert.ok(qaOwnerUser);
@@ -3047,7 +3047,7 @@ describe('QA: Admin Branch Creation, Multi-Branch Isolation, Limits, and Unpaid 
     });
     assert.equal(ownerOver.status, 409);
     assert.equal(ownerOver.data.error, 'BRANCH_LIMIT_REACHED');
-    assert.match(ownerOver.data.message, /xadka laamaha/i);
+    assert.match(ownerOver.data.message, /branch limit/i);
 
     // Create an employee in Branch 1 and verify they CANNOT access Branch 2
     const empCreate = await api('/api/staff', {
