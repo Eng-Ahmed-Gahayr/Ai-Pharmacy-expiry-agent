@@ -1,19 +1,19 @@
-# La-socodka Dhicitaanka Dawooyinka (AI Pharmacy Expiry Agent)
+# AI Pharmacy Expiry Agent
 
-Barnaamij SaaS ah oo ka caawiya farmashiyada Somaliland inay la socdaan taariikhda dhicitaanka dawooyinka (batch-level), helaan digniino waqtigooda ku yimaada, yareeyaanna khasaaraha.
+A SaaS application that helps pharmacies in Somaliland track medicine expiry (at batch level), receive timely alerts, and reduce losses.
 
-> **Fiiro gaar ah:** Barnaamijkani **waligiis ma sheego** in dawadu ammaan tahay ama asal tahay. Tallaabo kasta oo kaydka wax ka beddelaysa **qof baa xaqiijiya**. Xisaabinta dhicitaanku waxay ku salaysan tahay koodh go'an (`server/expiry.js`), AI-guna waligiis ma xisaabiyo mana abuuro taariikh, tiro, ama qiime.
+> **Important note:** This application **never states** that a medicine is safe or genuine. **A human confirms** every action that changes data. Expiry calculation is based on deterministic code (`server/expiry.js`), and the AI never calculates or invents dates, quantities, or prices.
 
 ---
 
-## 1. Rakibaadda (Install)
+## 1. Installation
 
-Waxaad u baahan tahay:
-- **Node.js 20+** (ama 24)
-- **MongoDB Community Server** oo kombuyuutarka ku shaqaynaya (`127.0.0.1:27017`)
-- **Git** (ikhtiyaari)
+You need:
+- **Node.js 20+** (or 24)
+- **MongoDB Community Server** running on your computer (`127.0.0.1:27017`)
+- **Git** (optional)
 
-Soo deji / fur galka mashruuca, kadibna rakib xidhmooyinka:
+Download / open the project folder, then install the dependencies:
 
 ```bash
 npm --prefix server install
@@ -22,9 +22,9 @@ npm --prefix client install
 
 ---
 
-## 2. Habaynta `.env`
+## 2. Configuring `.env`
 
-Nuqul ka samee `.env.example` kuna magacaab `.env` galka ugu sarreeya mashruuca:
+Copy `.env.example` and save it as `.env` in the project root:
 
 ```bash
 cp .env.example .env
@@ -35,129 +35,129 @@ Windows PowerShell:
 Copy-Item .env.example .env
 ```
 
-Buuxi ugu yaraan meelahan:
+Fill in at least these values:
 ```env
 MONGODB_URI=mongodb://127.0.0.1:27017/pharmacy
 MONGODB_TEST_URI=mongodb://127.0.0.1:27017/pharmacy_test
-JWT_SECRET=<geli-sir-dheer-oo-aan-la-qiyaasi-karin>
+JWT_SECRET=<enter-a-long-unpredictable-secret>
 
-ADMIN_NAME=Maamule
-ADMIN_EMAIL=admin@farmashi.so
-ADMIN_PASSWORD=<eray-sir-ah-oo-xooggan-ugu-yaraan-8-xaraf>
+ADMIN_NAME=Admin
+ADMIN_EMAIL=admin@pharmacy.so
+ADMIN_PASSWORD=<strong-secret-at-least-8-characters>
 ```
 
-Meelaha ikhtiyaariga ah (barnaamijku way la'aan wuu shaqaynayaa):
-- **Iimaylka (SMTP):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`. Haddii la baneeyo, app-ku wuxuu muujinayaa **"Lama habayn"** digniinaha dashboard-kuna way shaqaynayaan.
-- **AI Provider (`LLM_PROVIDER`):** Dooro **`gemini`** (default) ama **`claude`** (Anthropic API).
-  - Haddii `LLM_PROVIDER=gemini`: buuxi `GEMINI_API_KEY` iyo `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`).
-  - Haddii `LLM_PROVIDER=claude`: buuxi `ANTHROPIC_API_KEY` iyo `ANTHROPIC_MODEL` (tusaale: `claude-haiku-4-5`).
-  - Haddii furaha la baneeyo, soo koobista maalinlaha ah, sawir-akhriska, iyo Kaaliye chat waxay muujinayaan **"Lama habayn"** mana jabiyaan digniinaha ama foomamka caadiga ah. Haddii xadka codsiyada (`429`) ama mashquul (`503`/`529`) uu dhaco, Kaaliye wuxuu soo bandhigayaa fariimo Soomaali ah oo kala duwan. Furayaasha API waligaa laguma daabaco logs-ka.
+Optional settings (the application works without them):
+- **Email (SMTP):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`. If left blank, the app displays **"Not configured"** and dashboard alerts still work.
+- **AI Provider (`LLM_PROVIDER`):** Choose **`gemini`** (default) or **`claude`** (Anthropic API).
+  - If `LLM_PROVIDER=gemini`: fill in `GEMINI_API_KEY` and `GEMINI_MODEL` (default: `gemini-3.5-flash-lite`).
+  - If `LLM_PROVIDER=claude`: fill in `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` (for example: `claude-haiku-4-5`).
+  - If the key is left blank, the daily summary, image scanning, and Kaaliye chat display **"Not configured"** and do not break alerts or standard forms. If a rate limit (`429`) or overload (`503`/`529`) occurs, Kaaliye shows distinct fallback messages. API keys are never printed to logs.
 
-**Waligaa `.env` ha gelin Git.** Way ku jirtaa `.gitignore`.
+**Never commit `.env` to Git.** It is in `.gitignore`.
 
 ---
 
-## 2b. Astaamaha Cusub (Kaaliye, Excel, WhatsApp)
+## 2b. New Features (Kaaliye, Excel, WhatsApp)
 
-- **Kaaliye Chat (`A4` / `A5`):** Wuxuu ku jawaabaa Af-Soomaali gaaban (ugu badnaan **5 sadar**), wuxuuna xogta ka soo qaataa qalabka akhriska ee farmashigaaga oo kaliya. Diiwaangelinta batch-yada iyo beddelka tirada/saarista wuxuu u soo jeediyaa **kaadh qabyo ah** (`Xaqiiji` / `Beddel` / `Ka noqo`). Waxba lama kaydiyo ilaa aad gujiso **`Xaqiiji`**. Lama maamuli karo isticmaalayaasha, erayada sirta ah, ama tirtirista xogta.
-- **Soo dejinta Excel (`B8`):** Ka soo deji `daawooyin-template.xlsx` (bogga **Ku dar**) ama ka fur galka mashruuca. Geli xogta sheet-ka **`Daawooyin`**. Taariikhda bil-kaliya (`YYYY-MM`) waxay noqotaa maalinta ugu dambeysa ee bishaas. Marka hore waxaa la muujiyaa **preview** iyo kuwa nuqulka ah (duplicates), waxbana lama kaydiyo ilaa aad gujiso **`Xaqiiji soo dejinta`**.
-- **WhatsApp (`B7`):** Bogga **Digniinaha** wuxuu leeyahay badhanka **`U dir WhatsApp`** (`wa.me` link) oo digniinta ku fura WhatsApp — adigaa doorta qofka aad u dirayso oo dira.
-- **Noocyada dawooyinka:** Waxaa la isticmaalaa `Boomaato / Kareem (Cream)` (halkii `Boorso / Kareem`).
+- **Kaaliye Chat (`A4` / `A5`):** Answers briefly (at most **5 lines**) using read-only tools scoped to your pharmacy only. For batch registration and quantity/removal actions, it prepares a **draft card** (`Confirm` / `Edit` / `Cancel`). Nothing is saved until you click **`Confirm`**. It cannot manage users, passwords, or delete data.
+- **Excel import (`B8`):** Download `daawooyin-template.xlsx` (from the **Add** page) or open it from the project folder. Enter data in the **`Daawooyin`** sheet. A month-only expiry (`YYYY-MM`) resolves to the last day of that month. A **preview** and duplicates are shown first, and nothing is saved until you click **`Confirm import`**.
+- **WhatsApp (`B7`):** The **Alerts** page has a **`Send to WhatsApp`** button (`wa.me` link) that opens WhatsApp with the alert - you choose the recipient and send it.
+- **Medicine forms:** `Ointment / Cream` is used (instead of `Boomaato / Kareem`).
 
-Samee akoonka maamulaha ugu horreeya (`admin`):
+Create the first administrator account (`admin`):
 ```bash
 npm --prefix server run seed:admin
 ```
 
 ---
 
-## 3. Sida loo bilaabo (Run)
+## 3. Running
 
-Fur laba terminal:
+Open two terminals:
 
-1. **Server-ka (API):**
+1. **Server (API):**
 ```bash
 npm --prefix server run start
 ```
-Server-ku wuxuu ku bilaabmaa `http://127.0.0.1:4000`, wuxuu isla markiiba hubiyaa digniinaha dhicitaanka, kadibna maalin kasta **07:00 Africa/Mogadishu** (`UTC+3`).
+The server starts at `http://127.0.0.1:4000`, checks expiry alerts immediately on startup, and then every day at **07:00 Africa/Mogadishu** (`UTC+3`).
 
-2. **Client-ka (UI):**
+2. **Client (UI):**
 ```bash
 npm --prefix client run dev
 ```
-Fur `http://localhost:5173`.
+Open `http://localhost:5173`.
 
-3. **Tijaabooyinka (Tests):**
-Tijaabooyinku waxay isticmaalaan kayd xog gaar ah (`MONGODB_TEST_URI`, tusaale `pharmacy_test`) — **ma taabtaan xogtaada dhabta ah**.
+3. **Tests:**
+Tests use a separate database (`MONGODB_TEST_URI`, for example `pharmacy_test`) - **they never touch your real data**.
 ```bash
 npm --prefix server test
 ```
 
-4. **Dhisidda production-ka:**
+4. **Production build:**
 ```bash
 npm --prefix client run build
 ```
 
 ---
 
-## 4. Tijaabinta Telefoonka (Test on a Phone)
+## 4. Testing on a Phone
 
-1. Hubi in kombuyuutarka iyo telefoonku ku xidhan yihiin **hal Wi-Fi**.
-2. Bilaab server-ka: `npm --prefix server run start`
-3. Bilaab client-ka (wuxuu leeyahay `host: true`): `npm --prefix client run dev`
-4. Ka eeg IP-ga kombuyuutarkaaga (`ipconfig` Windows / `ip a` Linux), tusaale `192.168.1.25`.
-5. Telefoonka ka fur browser-ka: `http://192.168.1.25:5173`
-   *(Haddii firewall-ku xannibo, u oggolow port `5173` shabakadda gudaha. Ku dar IP-ga `CLIENT_ORIGIN` haddii aad si toos ah ula xidhiidho API-ga.)*
-6. Tijaabi: soo gal, ku dar batch cusub (bil kaliya sida `2027-06`), hubi liiska, digniinaha, iyo warbixinta.
+1. Make sure your computer and phone are connected to the **same Wi-Fi**.
+2. Start the server: `npm --prefix server run start`
+3. Start the client (it has `host: true`): `npm --prefix client run dev`
+4. Find your computer's IP address (`ipconfig` on Windows / `ip a` on Linux), for example `192.168.1.25`.
+5. Open the browser on your phone: `http://192.168.1.25:5173`
+   *(If the firewall blocks it, allow port `5173` on the local network. Add the IP to `CLIENT_ORIGIN` if you connect directly to the API.)*
+6. Test: log in, add a new batch (month-only such as `2027-06`), check the list, alerts, and reports.
 
 ---
 
-## 5. Kaydinta iyo Soo Celinta Xogta (Automated Encrypted Backup & Manual Restore)
+## 5. Automated Encrypted Backup & Manual Restore
 
-Barnaamijku wuxuu isticmaalaa **`mongodump`** iyo **`mongorestore`** (*MongoDB Database Tools*), wuxuuna faylka ku xidhaa **AES-256-GCM** (eray sir ah oo ka yimaada `.env`) iyadoon wax dependency cusub ah lagu darin.
+The application uses **`mongodump`** and **`mongorestore`** (*MongoDB Database Tools*), and encrypts the file with **AES-256-GCM** (using a secret password from `.env`) without adding any new dependency.
 
-### 5.1 Habaynta `.env` (waligaa Git ha gelin)
-Ku dar `.env`:
+### 5.1 Configuring `.env` (never commit to Git)
+Add to `.env`:
 ```env
-# Ikhtiyaari: galka kaydinta ugu horreeya (default: ./backups)
+# Optional: primary backup directory (default: ./backups)
 BACKUP_DIR=
-# Galka labaad ee nuqulka (tusaale USB, OneDrive, ama Google Drive)
+# Secondary copy directory (for example USB, OneDrive, or Google Drive)
 BACKUP_COPY_DIR=D:\PharmacyBackups
-# Erayga sirta ah ee lagu xidho laguna furo archive-ka (ugu yaraan 8 xaraf; waligaa ha daabacin)
-BACKUP_PASSWORD=<geli-eray-sir-ah-oo-xooggan>
-# Tirada kaydinta ugu dambeysa ee la hayo (default: 14)
+# Password used to encrypt and decrypt the archive (at least 8 characters; never print it)
+BACKUP_PASSWORD=<enter-a-strong-secret>
+# Number of recent backups to keep (default: 14)
 BACKUP_RETENTION=14
-# Digniinta admin-ka haddii backup guulaysatay la waayo (default: 2 maalmood)
+# Admin warning if no successful backup is found (default: 2 days)
 BACKUP_WARN_DAYS=2
 ```
 
-### 5.2 Sida loo bilaabo kaydinta gacanta (Manual run)
+### 5.2 Running a manual backup
 ```bash
 npm --prefix server run backup
 ```
-Script-igu (`server/src/scripts/backup.js`):
-1. Wuxuu `mongodump --gzip --archive` ka qaadaa database-ka (`MONGODB_URI`).
-2. Wuxuu archive-ka ku xidhaa **`BACKUP_PASSWORD`** (AES-256-GCM), faylka aan xidhnayna isla markiiba wuu tirtiraa (`pharmacy-YYYY-MM-DDTHH-MM-SS-SSSZ.archive.gz.enc`).
-3. Wuxuu nuqul u diraa galka **`BACKUP_COPY_DIR`** wuxuuna xaqiijiyaa cabbirka faylka.
-4. Wuxuu kaydiyaa **14-kii archive ee ugu dambeeyay** (labada galba), wixii ka horreeyayna wuu tirtiraa.
-5. Wuxuu diiwaangeliyaa **guul ama fashil** gudaha `backups/backup.log` iyo collection-ka `BackupRun` (sir iyo erayo sir ah waligood laguma qoro logs-ka).
-6. Haddii **2 maalmood** aan la helin backup guulaysatay, shaashadda **Maamul (Admin)** waxaa kor kaga soo baxaysa digniin cad.
+The script (`server/src/scripts/backup.js`):
+1. Takes a database dump with `mongodump --gzip --archive` (`MONGODB_URI`).
+2. Encrypts the archive with **`BACKUP_PASSWORD`** (AES-256-GCM) and immediately deletes the unencrypted file (`pharmacy-YYYY-MM-DDTHH-MM-SS-SSSZ.archive.gz.enc`).
+3. Copies the backup to the **`BACKUP_COPY_DIR`** directory and verifies the file size.
+4. Keeps the **14 most recent archives** (in both directories) and deletes older ones.
+5. Records **success or failure** in `backups/backup.log` and the `BackupRun` collection (secrets and passwords are never written to logs).
+6. If no successful backup is found for **2 days**, a clear warning appears at the top of the **Admin** screen.
 
-### 5.3 Kaydinta maalinlaha ah ee Windows Task Scheduler
-Orod mar keliya PowerShell:
+### 5.3 Daily backup with Windows Task Scheduler
+Run once in PowerShell:
 ```powershell
 powershell -ExecutionPolicy Bypass -File "server\src\scripts\setupBackupTask.ps1"
 ```
-Task-ga la sameeyo (`PharmacyExpiryDailyBackup`):
-- Wuxuu ordaa maalin kasta **02:00** (waad beddeli kartaa adigoo adeegsanaya `-Time "03:30"`).
-- Wuxuu leeyahay **`StartWhenAvailable = True`**: haddii kombuyuutarku dansanaa waqtigii backup-ka, isla marka la shido ayuu backup-kii baaqday qabanayaa.
-- Si aad u hubiso: `Get-ScheduledTask -TaskName PharmacyExpiryDailyBackup | Get-ScheduledTaskInfo`
-- Si aad uga saarto: `powershell -ExecutionPolicy Bypass -File "server\src\scripts\setupBackupTask.ps1" -Unregister`
+The task created (`PharmacyExpiryDailyBackup`):
+- Runs every day at **02:00** (you can change it with `-Time "03:30"`).
+- Has **`StartWhenAvailable = True`**: if the computer was off at backup time, it runs the missed backup when the computer starts again.
+- To check: `Get-ScheduledTask -TaskName PharmacyExpiryDailyBackup | Get-ScheduledTaskInfo`
+- To remove: `powershell -ExecutionPolicy Bypass -File "server\src\scripts\setupBackupTask.ps1" -Unregister`
 
-### 5.4 Soo celinta xogta (Restore — gacanta oo xaqiijin leh)
-Soo celintu **waligeed ma noqoto toos/automatic** — waxay u baahan tahay `--confirm=RESTORE` oo cad iyo `BACKUP_PASSWORD` oo ku jira `.env`.
+### 5.4 Restoring data (manual restore with explicit confirmation)
+Restore **never runs automatically** - it requires an explicit `--confirm=RESTORE` and `BACKUP_PASSWORD` in `.env`.
 
-**Marka hore mar walba ku tijaabi database tijaabo ah (ha taaban `pharmacy`!):**
+**Always test on a test database first (never touch `pharmacy`!):**
 ```powershell
 node server/src/scripts/restore.js `
   --file=".\backups\pharmacy-2026-12-29T02-00-00-000Z.archive.gz.enc" `
@@ -167,27 +167,27 @@ node server/src/scripts/restore.js `
   --drop `
   --confirm=RESTORE
 ```
-Haddii aad hal mar soo celinayso kaydka dhabta ah xaalad degdeg ah kadib markaad hubiso tijaabada:
+If you are restoring the real backup in an emergency after verifying the test restore:
 ```powershell
 node server/src/scripts/restore.js `
-  --file="<waddada-archive-ka.enc>" `
+  --file="<path-to-archive.enc>" `
   --uri="mongodb://127.0.0.1:27017/pharmacy" `
   --confirm=RESTORE
 ```
-- **Ogeysiis muhiim ah:** Haddii aad lumiso `BACKUP_PASSWORD`, **ma furmi karo** archive-ka xidhan. Erayga sirta ah meel ammaan ah ku kaydi oo ka baxsan kombuyuutarkan (tusaale password manager ama warqad qarsoon).
+- **Important note:** If you lose `BACKUP_PASSWORD`, the encrypted archive **cannot be opened**. Store the password in a safe place outside this computer (for example a password manager or a locked note).
 
-### 5.5 Linux (ikhtiyaari)
+### 5.5 Linux (optional)
 ```cron
 0 2 * * * cd /path/to/app && npm --prefix server run backup >> backups/backup.log 2>&1
 ```
 
 ---
 
-## 6. Gelinta Hawada / Deploy
+## 6. Deployment
 
-1. Deji server Linux/VPS ama kombuyuutar go'an oo leh **HTTPS** (tusaale: Nginx ama Caddy reverse proxy oo ku haga `127.0.0.1:4000` kuna adeega `client/dist`).
-2. Deji `NODE_ENV=production`, `JWT_SECRET` xooggan, `CLIENT_ORIGIN=https://your-domain.com`, iyo `MONGODB_URI`.
-3. Xidhiidhka database-ka (`27017`) ku koob `127.0.0.1` — **waligaa** ha u furin internet-ka.
-4. Bil walba cusboonaysii dependencies (`npm audit`, kadibna orod `npm --prefix server test` iyo `npm --prefix client run build`). Hadda `server` iyo `client` labaduba waxay ku jiraan `found 0 vulnerabilities` (`--omit=dev`).
-5. Deji kaydinta maalinlaha ah ee `mongodump` meel ka baxsan server-ka (off-site).
-6. Haddii farmashi aanu lacagta bixin, maamulku (`admin`) wuxuu u beddeli karaa `subscriptionStatus = unpaid` — akoonku wuxuu noqdaa **akhris kaliya**, xogtana waa la ilaaliyaa.
+1. Deploy on a Linux server/VPS or an always-on computer with **HTTPS** (for example an Nginx or Caddy reverse proxy that forwards to `127.0.0.1:4000` and serves `client/dist`).
+2. Set `NODE_ENV=production`, a strong `JWT_SECRET`, `CLIENT_ORIGIN=https://your-domain.com`, and `MONGODB_URI`.
+3. Bind the database connection (`27017`) to `127.0.0.1` - **never** expose it to the internet.
+4. Update dependencies every month (`npm audit`, then run `npm --prefix server test` and `npm --prefix client run build`). Currently both `server` and `client` report `found 0 vulnerabilities` (`--omit=dev`).
+5. Set up daily `mongodump` backups off-site (outside the server).
+6. If a pharmacy does not pay, the admin can set `subscriptionStatus = unpaid` - the account becomes **read-only**, and data is preserved.

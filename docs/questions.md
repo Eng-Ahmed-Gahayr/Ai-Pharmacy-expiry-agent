@@ -1,63 +1,63 @@
-# Su'aalaha Farmashiyada Hargeisa (Hargeisa Pharmacy Questions)
+# Hargeisa Pharmacy Questions
 
-> Note for the owner: 15 short questions in simple everyday Somali (~10 minutes per pharmacy). Interview **5 Hargeisa pharmacies** and fill in their real answers below. Do not pre-fill with guessed answers.
-
----
-
-## Su'aalaha (15 — ~10 daqiiqo)
-
-1. **Sidee hadda ula socotaan taariikhda dhicitaanka dawooyinka?**
-   - Jawaab:
-
-2. **Saddexdii bilood ee u dambeeyay, immisa dawo (ama lacag intee le'eg) ayaa idinka dhacay?**
-   - Jawaab:
-
-3. **Goorma ayay kuugu dambeysay inaad aragto dawo dhacday kadib markay dhacday? Maxaa sababay?**
-   - Jawaab:
-
-4. **Marka dawo cusub timaado, yaa diiwaangeliya? Immisa daqiiqo ayay qaadataa?**
-   - Jawaab:
-
-5. **Ma dhacdaa in dawo ay leedahay bil iyo sanad kaliya (maalin la'aan)? Sidee u qortaan?**
-   - Jawaab:
-
-6. **Marka aad dawo qoraysaan, ma haysaan qiimaha iibka iyo keenaha mar walba, mise mararka qaar way maqnaadaan?**
-   - Jawaab:
-
-7. **Isbuucii ama bishii imisa jeer ayaad hubisaan dawooyinka dhow inay dhacaan?**
-   - Jawaab:
-
-8. **Markaad heshaan dawo dhacday, maxaad ku samaysaan? Sidee uga saartaan kaydka?**
-   - Jawaab:
-
-9. **Imisa maalmood ka hor ayaad jeclaan lahaydeen in la idin digo (tusaale: 90, 60, 30, mise 7)?**
-   - Jawaab:
-
-10. **Halkee ayaad ugu jeceshihiin in digniinta la idinku soo diro: app-ka dhexdiisa (dashboard), WhatsApp, mise email?**
-    - Jawaab:
-
-11. **Saacaddee maalintii ayay fiican tahay digniintu (tusaale: 7:00 subaxnimo)? Yaa kale oo farmashiga ah ayay tahay inuu helo?**
-    - Jawaab:
-
-12. **Markaad eegayso warbixin, maxaa kuugu muhiimsan: qiimaha khatarta ku jira, kuwa qiimuhu ka maqan yahay, mise keenaha?**
-    - Jawaab:
-
-13. **Maxaad ugu isticmaashaan farmashiga: telefoon mise kombuyuutar? Internet-ku sidee buu yahay?**
-    - Jawaab:
-
-14. **Ma kuugu fududahay in app-ku noqdo Af-Soomaali, magacyada dawooyinkana sidoodii loo daayo?**
-    - Jawaab:
-
-15. **Ma diyaar baad u tihiin inaad app-kan tijaabisaan 2 toddobaad? Maxaa kaa welwelin lahaa (sida sirta xogta ama qiimaha)?**
-    - Jawaab:
+> Note for the owner: 15 short questions in simple everyday language (~10 minutes per pharmacy). Interview **5 Hargeisa pharmacies** and fill in their real answers below. Do not pre-fill with guessed answers.
 
 ---
 
-## Diiwaanka 5-ta Farmashi (Owner Answer Log)
+## Questions (15 - ~10 minutes)
+
+1. **How do you currently track medicine expiry dates?**
+   - Answer:
+
+2. **In the last three months, how many medicines (or what value) have you lost to expiry?**
+   - Answer:
+
+3. **When was the last time you noticed an expired medicine after it had expired? What caused it?**
+   - Answer:
+
+4. **When a new medicine arrives, who registers it? How many minutes does it take?**
+   - Answer:
+
+5. **Does a medicine ever have only a month and year (without a day)? How do you write it?**
+   - Answer:
+
+6. **When you record a medicine, do you always have the selling price and supplier, or are they sometimes missing?**
+   - Answer:
+
+7. **How many times a week or month do you check which medicines will expire soon?**
+   - Answer:
+
+8. **When you find an expired medicine, what do you do with it? How do you remove it from stock?**
+   - Answer:
+
+9. **How many days before expiry would you prefer to be alerted (for example: 90, 60, 30, or 7)?**
+   - Answer:
+
+10. **Where would you prefer to receive alerts: inside the app (dashboard), WhatsApp, or email?**
+   - Answer:
+
+11. **What time of day is best for the alert (for example: 7:00 AM)? Which other pharmacy staff member should receive it?**
+   - Answer:
+
+12. **When you look at a report, what matters most: value at risk, batches with missing prices, or supplier?**
+   - Answer:
+
+13. **What do you use at the pharmacy: a phone or a computer? How is your internet connection?**
+   - Answer:
+
+14. **Would you find it easier if the app is in English, while medicine names stay exactly as entered?**
+   - Answer:
+
+15. **Are you ready to test this app for 2 weeks? What would worry you (for example data privacy or cost)?**
+   - Answer:
+
+---
+
+## Owner Answer Log (5 Pharmacies)
 
 Leave blank until each real interview is completed.
 
-| # | Magaca farmashiga / Xaafadda | Qofka la waraystay (doorka) | Taariikhda | Q1 | Q2 | Q3 | Q4 | Q5 | Q6 | Q7 | Q8 | Q9 | Q10 | Q11 | Q12 | Q13 | Q14 | Q15 |
+| # | Pharmacy name / District | Person interviewed (role) | Date | Q1 | Q2 | Q3 | Q4 | Q5 | Q6 | Q7 | Q8 | Q9 | Q10 | Q11 | Q12 | Q13 | Q14 | Q15 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | | | | | | | | | | | | | | | | | | |
 | 2 | | | | | | | | | | | | | | | | | | |

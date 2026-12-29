@@ -20,6 +20,7 @@ The MVP consists of exactly four features:
    - **Required fields:** medicine name, category, batch number, quantity, expiry date.
    - **Optional fields:** supplier, purchase price.
    - Mobile-first entry workflow designed to complete in under one minute on a phone.
+   - The Add flow uses conversational AI to collect the batch details and prepare a draft; nothing is saved until the user confirms.
    - Month-only expiry input resolves deterministically to the last day of that month.
    - Duplicate batch entries are rejected.
    - Medicine names are stored and displayed exactly as entered.
@@ -28,9 +29,9 @@ The MVP consists of exactly four features:
    - Deterministic expiry calculation performed in code (`server/expiry.js`).
    - Runs automatically via a daily job at `07:00 Africa/Mogadishu` and on server startup.
    - Categorizes batches into status bands:
-     - **Expired** (past expiry date) — flagged and excluded from available stock.
-     - **Urgent** (`0–30` days remaining).
-     - **Soon** (`31–90` days remaining).
+     - **Expired** (past expiry date) - flagged and excluded from available stock.
+     - **Urgent** (`0-30` days remaining).
+     - **Soon** (`31-90` days remaining).
      - **Normal** (over `90` days remaining).
    - Every status is always shown with a word and icon in addition to color.
 
@@ -51,21 +52,21 @@ These requirements enable the MVP to operate safely and reliably, and are tracke
 - **Stock actions & `ActionLog`:** Updating quantities, marking batches finished, and marking batches removed, with each action recorded in `ActionLog`. Every action requires human confirmation.
 - **Authentication & authorization:** Login with hashed passwords and role-based access (`owner`, `employee`, `admin`). Admins create pharmacies. The `owner` creates and disables `employee` accounts in their own pharmacy. Either `owner` (within their own pharmacy) or `admin` can reset passwords.
 - **Multi-pharmacy isolation:** Every database query is scoped by `pharmacyId` taken from the verified token, never from the request body or an LLM. Pharmacy A must never read or modify Pharmacy B's data.
-- **Localization & UX:** All UI text is in Somali; medicine names remain as entered; code, docs, and comments are in English. Mobile-first layout with large buttons and accessible status indicators (color + word + icon).
+- **Localization & UX:** All UI text is in English; medicine names remain as entered; code, docs, and comments are in English. Mobile-first layout with large buttons and accessible status indicators (color + word + icon).
 - **Safety & determinism:** The system never states that a medicine is safe or genuine. Humans confirm every action. Expiry math is deterministic code; an LLM never calculates or invents dates, stock counts, or prices.
 - **Security & reliability baseline:** Secrets stored only in `.env` (gitignored), HTTPS, input validation, login rate limiting, security headers, CORS restrictions, clean dependency audits, error logging, warning if the daily job fails to run, and daily database backups with a tested restore.
 
 ## Planned After Core MVP Alerts Work
-- **AI Agent (`A1–A3`):** Read-only agent tools (expiring batches, action history, report), daily Somali summary with non-LLM fallback, and user-confirmed agent actions/follow-ups.
+- **AI Agent (`A1-A3`):** Read-only agent tools (expiring batches, action history, report), daily summary with non-LLM fallback, and user-confirmed agent actions/follow-ups.
 - **Photo scan (`S1`):** Scan medicine packaging; unclear fields remain empty and user confirms before saving.
 - **Subscription enforcement (`M4`):** Unpaid accounts become read-only while keeping data intact.
 
 ## Low Stock & Stock Count Extension (Beyond MVP)
-- **Extension note:** Low-stock monitoring and the **"Tiri kaydka"** screen extend the four-feature MVP so pharmacies can count remaining shelf quantities per batch and avoid running out of essential stock. No billing, POS checkout, customer tracking, or sales revenue features are added here.
-- **"Tiri kaydka" (batch stock count):** Staff enter the remaining integer quantity per active batch and save only after clicking `Xaqiiji`. Every confirmed count updates batch stock, updates the batch's last count date, and records a `stock_count` entry in `ActionLog`.
+- **Extension note:** Low-stock monitoring and the **"Stock count"** screen extend the four-feature MVP so pharmacies can count remaining shelf quantities per batch and avoid running out of essential stock. No billing, POS checkout, customer tracking, or sales revenue features are added here.
+- **"Stock count" (batch stock count):** Staff enter the remaining integer quantity per active batch and save only after clicking `Confirm`. Every confirmed count updates batch stock, updates the batch's last count date, and records a `stock_count` entry in `ActionLog`.
 - **Optional minimum per medicine:** Each medicine may have an optional `lowStockThreshold` (`0` disables the alert).
 - **Usable stock calculation:** Computed deterministically in code by summing non-expired, active (not removed or finished) batches for each medicine.
-- **Low-stock alert:** When usable stock is at or below the medicine's minimum (and minimum > 0), show **"Wuu sii dhammaanayaa"** without duplicates. The alert clears automatically when usable stock is restocked above the minimum.
+- **Low-stock alert:** When usable stock is at or below the medicine's minimum (and minimum > 0), show **"Running low"** without duplicates. The alert clears automatically when usable stock is restocked above the minimum.
 - **Last count date:** Shown per medicine and per batch so staff can see when stock was last verified.
 
 ## Out of Scope
