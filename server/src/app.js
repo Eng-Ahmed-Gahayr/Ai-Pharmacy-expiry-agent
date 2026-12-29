@@ -35,7 +35,7 @@ const {
 const { errorHandler } = require('./errors');
 const { runExpiryJob, checkJobWarning } = require('./jobs');
 const { checkBackupWarning } = require('./backupUtils');
-const { generateSomaliSummary, scanMedicineImage, scanInvoiceImage, explainDailyPriorities, runAgentChatTurn, sanitizeDataText } = require('./gemini');
+const { generateSomaliSummary, scanMedicineImage, scanInvoiceImage, extractMedicineText, explainDailyPriorities, runAgentChatTurn, sanitizeDataText } = require('./gemini');
 const { buildTemplateWorkbook, parseExcelForPreview, batchKey } = require('./excel');
 const { parseBarcodeScan } = require('./barcode');
 const {
@@ -2571,6 +2571,58 @@ function createApp() {
         return next(innerErr);
       }
     });
+  });
+
+  // A7: AI-driven typed intake — returns an editable draft only; NEVER saves to the database.
+  app.post('/api/agent/intake', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const text = String(req.body?.text || '').trim();
+      if (!text) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Describe the medicine or batch' });
+      }
+      if (text.length > 1000) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Description is too long (max 1000 characters)' });
+      }
+      const extracted = await extractMedicineText({ text });
+      if (!extracted.ok) {
+        if (extracted.reason === 'not_configured') {
+          return res.status(503).json({ error: 'NOT_CONFIGURED', message: extracted.error });
+        }
+        if (extracted.reason === 'rate_limited') {
+          return res.status(429).json({ error: 'RATE_LIMITED', message: extracted.error });
+        }
+        if (extracted.reason === 'overloaded') {
+          return res.status(503).json({ error: 'OVERLOADED', message: extracted.error });
+        }
+        if (extracted.reason === 'timeout') {
+          return res.status(504).json({ error: 'TIMEOUT', message: extracted.error });
+        }
+        return res.status(502).json({ error: 'SCAN_FAILED', message: extracted.error || 'Could not read the description' });
+      }
+
+      const rawDraft = extracted.draft;
+      const checked = validateRegisterInput(rawDraft);
+      const strengthConflict = detectStrengthConflict(rawDraft.medicineName, rawDraft.strength);
+      const draft = {
+        medicineName: checked.draft.medicineName,
+        strength: strengthConflict.conflict ? '' : checked.draft.strength,
+        category: checked.draft.category,
+        batchNo: checked.draft.batchNo,
+        quantity: checked.draft.quantity === null ? '' : String(checked.draft.quantity),
+        expiryDate: checked.draft.expiryDate,
+        supplier: checked.draft.supplier,
+        purchasePrice: checked.draft.purchasePrice === null ? '' : String(checked.draft.purchasePrice),
+      };
+      return res.json({
+        requiresConfirmation: true,
+        requiresClarification: strengthConflict.conflict,
+        strengthConflict: strengthConflict.conflict ? strengthConflict : null,
+        draft,
+        missingFields: checked.missingFields.filter(f => f !== 'strength'),
+      });
+    } catch (err) {
+      return next(err);
+    }
   });
 
   // Supplier return message draft (Item 5) — built deterministically from real DB batch data.

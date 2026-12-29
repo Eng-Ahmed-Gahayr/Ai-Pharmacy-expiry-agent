@@ -803,6 +803,114 @@ describe('A1-A3 & S1: Agent Summary, Confirmed Proposals, Photo Scan', () => {
     assert.equal(afterCount, beforeCount); // scan NEVER writes to DB!
     setGeminiFetch(null);
   });
+
+  it('A7: AI fills an editable Add draft from typed text and never saves; missing fields stay empty', async () => {
+    const beforeCount = await Batch.countDocuments({ pharmacyId: pharmA.id });
+    const empty = await api('/api/agent/intake', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { text: '   ' },
+    });
+    assert.equal(empty.status, 400);
+
+    const unconf = await api('/api/agent/intake', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { text: 'Amoxicillin 500mg' },
+    });
+    assert.equal(unconf.status, 503);
+    assert.equal(unconf.data.error, 'NOT_CONFIGURED');
+
+    setGeminiFetch(async () => ({ status: 429, ok: false }));
+    const rateLimited = await api('/api/agent/intake', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { text: 'Amoxicillin 500mg' },
+    });
+    assert.equal(rateLimited.status, 429);
+    assert.equal(rateLimited.data.error, 'RATE_LIMITED');
+
+    setGeminiFetch(async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                medicineName: 'Amoxicillin',
+                strength: '500mg',
+                category: 'Capsule',
+                batchNo: 'amx-01',
+                quantity: '20',
+                expiryDate: '2027-06',
+                supplier: 'Hargeisa Pharma',
+                purchasePrice: '1.20',
+              }),
+            }],
+          },
+        }],
+      }),
+    }));
+    try {
+      const res = await api('/api/agent/intake', {
+        method: 'POST',
+        token: ownerAToken,
+        body: { text: 'Amoxicillin 500mg capsules, batch amx-01, 20 units, expiry 2027-06, Hargeisa Pharma, $1.20', pharmacyId: pharmB.id },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.data.requiresConfirmation, true);
+      assert.equal(res.data.draft.medicineName, 'Amoxicillin');
+      assert.equal(res.data.draft.strength, '500mg');
+      assert.equal(res.data.draft.category, 'Capsule');
+      assert.equal(res.data.draft.batchNo, 'AMX-01');
+      assert.equal(res.data.draft.quantity, '20');
+      assert.equal(res.data.draft.expiryDate, '2027-06');
+      assert.equal(res.data.draft.supplier, 'Hargeisa Pharma');
+      assert.equal(res.data.draft.purchasePrice, '1.2');
+      assert.deepEqual(res.data.missingFields, []);
+      assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount); // draft only, NEVER writes!
+
+      setGeminiFetch(async () => ({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  medicineName: 'Amoxicillin',
+                  strength: '',
+                  category: '',
+                  batchNo: '',
+                  quantity: '',
+                  expiryDate: '',
+                  supplier: '',
+                  purchasePrice: '',
+                }),
+              }],
+            },
+          }],
+        }),
+      }));
+      const partial = await api('/api/agent/intake', {
+        method: 'POST',
+        token: ownerAToken,
+        body: { text: 'Amoxicillin' },
+      });
+      assert.equal(partial.status, 200);
+      assert.equal(partial.data.draft.category, '');
+      assert.equal(partial.data.draft.batchNo, '');
+      assert.equal(partial.data.draft.quantity, '');
+      assert.equal(partial.data.draft.expiryDate, '');
+      assert.equal(partial.data.draft.supplier, '');
+      assert.equal(partial.data.draft.purchasePrice, '');
+      assert.deepEqual(partial.data.missingFields, ['category', 'batchNo', 'quantity', 'expiryDate']);
+      assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), beforeCount);
+    } finally {
+      setGeminiFetch(null);
+    }
+  });
 });
 
 describe('M4 & X2: Subscription Read-Only Mode and Login Rate Limit', () => {
@@ -2321,6 +2429,50 @@ describe('Claude (Anthropic API) Provider with Mocks', () => {
       assert.equal(scanRes.data.draft.medicineName, 'Azithro');
       assert.equal(scanRes.data.draft.batchNo, 'AZ-7');
       assert.equal(scanRes.data.draft.quantity, '');
+
+      // A7 typed Add intake using forced Claude tool_choice (draft only, no save)
+      setLlmFetch(async (_url, init) => {
+        const body = JSON.parse(init.body);
+        assert.deepEqual(body.tool_choice, { type: 'tool', name: 'extract_medicine_text' });
+        assert.equal(body.messages[0].role, 'user');
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            content: [{
+              type: 'tool_use',
+              id: 'toolu_intake',
+              name: 'extract_medicine_text',
+              input: {
+                medicineName: 'Azithro',
+                strength: '500mg',
+                category: 'Capsule',
+                batchNo: 'az-7',
+                quantity: '12',
+                expiryDate: '2027-09',
+                supplier: 'SomMed',
+                purchasePrice: '2.5',
+              },
+            }],
+            usage: { input_tokens: 120, output_tokens: 45 },
+          }),
+        };
+      });
+      const intakeBefore = await Batch.countDocuments({ pharmacyId: pharmA.id });
+      const intakeRes = await api('/api/agent/intake', {
+        method: 'POST',
+        token: ownerAToken,
+        body: { text: 'Azithro 500mg capsules batch az-7 12 units expiry 2027-09 SomMed $2.5' },
+      });
+      assert.equal(intakeRes.status, 200);
+      assert.equal(intakeRes.data.draft.medicineName, 'Azithro');
+      assert.equal(intakeRes.data.draft.category, 'Capsule');
+      assert.equal(intakeRes.data.draft.batchNo, 'AZ-7');
+      assert.equal(intakeRes.data.draft.quantity, '12');
+      assert.equal(intakeRes.data.draft.expiryDate, '2027-09');
+      assert.equal(intakeRes.data.draft.purchasePrice, '2.5');
+      assert.equal(intakeRes.data.requiresClarification, false);
+      assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), intakeBefore);
 
       // Invoice photo scan using forced tool_choice
       setLlmFetch(async (_url, init) => {

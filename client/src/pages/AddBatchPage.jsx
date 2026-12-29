@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Save, CheckCircle2, FileSpreadsheet, Upload, Download, XCircle } from 'lucide-react';
+import { Camera, Save, CheckCircle2, FileSpreadsheet, Upload, Download, XCircle, Sparkles } from 'lucide-react';
 import { apiRequest, downloadFile } from '../api';
 import { decodeBarcodeImage } from '../barcodeReader';
 import { SO } from '../so';
@@ -45,6 +45,12 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+
+  // A7 AI-driven Add intake: the assistant fills an editable draft; saving still needs confirm.
+  const [intakeText, setIntakeText] = useState('');
+  const [intakeBusy, setIntakeBusy] = useState(false);
+  const [intakeMsg, setIntakeMsg] = useState('');
+  const [intakeErr, setIntakeErr] = useState('');
 
   // Excel import state (B8)
   const [excelBusy, setExcelBusy] = useState(false);
@@ -238,6 +244,67 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
     }
   }
 
+  function applyIntakeDraft(draft) {
+    const d = draft || {};
+    setMedicineName(d.medicineName || '');
+    setStrength(d.strength || '');
+    if (d.category) {
+      if (SO.addBatch.categories.includes(d.category)) {
+        setCategorySelect(d.category);
+        setCustomCategory('');
+      } else {
+        setCategorySelect(OTHER_CATEGORY);
+        setCustomCategory(d.category);
+      }
+    } else {
+      setCategorySelect('');
+      setCustomCategory('');
+    }
+    setBatchNo(d.batchNo || '');
+    setQuantity(d.quantity || '');
+    setExpiryDate(d.expiryDate || '');
+    setSupplier(d.supplier || '');
+    setPurchasePrice(d.purchasePrice || '');
+    setError('');
+    setSuccess('');
+    setScanMsg('');
+  }
+
+  async function handleIntake(e) {
+    e.preventDefault();
+    if (disabled || intakeBusy) return;
+    setIntakeErr('');
+    setIntakeMsg('');
+    const text = intakeText.trim();
+    if (!text) {
+      setIntakeErr(SO.addBatch.intake.empty);
+      return;
+    }
+    setIntakeBusy(true);
+    try {
+      const res = await apiRequest('/agent/intake', {
+        method: 'POST',
+        body: { text },
+      });
+      applyIntakeDraft(res.draft);
+      if (res.strengthConflict?.conflict) {
+        setError(res.strengthConflict.message);
+      }
+      const missing = (res.missingFields || []).map(f => SO.addBatch.intake.missingLabels[f] || f);
+      setIntakeMsg(
+        missing.length
+          ? `${SO.addBatch.intake.notice} ${SO.addBatch.intake.missing}: ${missing.join(', ')}.`
+          : SO.addBatch.intake.notice
+      );
+    } catch (err) {
+      if (err.code === 'NOT_CONFIGURED' || err.status === 503) setIntakeErr(SO.addBatch.intake.notConfigured);
+      else if (err.code === 'RATE_LIMITED' || err.status === 429) setIntakeErr(SO.addBatch.intake.rateLimited);
+      else setIntakeErr(SO.addBatch.intake.failed);
+    } finally {
+      setIntakeBusy(false);
+    }
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
@@ -277,6 +344,9 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       setBarcodeSource('');
       setBarcodeMsg('');
       setScanMsg('');
+      setIntakeText('');
+      setIntakeMsg('');
+      setIntakeErr('');
       if (onSaved) onSaved();
     } catch (err) {
       if (err.code === 'BARCODE_CONFLICT') setError(SO.addBatch.barcode.conflict);
@@ -476,6 +546,42 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       <div>
         <h2 className="text-xl font-bold">{SO.addBatch.title}</h2>
         <p className="text-sm text-muted">{SO.addBatch.subtitle}</p>
+      </div>
+
+      {/* A7: AI-first Add intake. Fills the editable draft below; never saves automatically. */}
+      <div className="bg-card rounded-2xl p-4 shadow-sm border-2 border-ai/50 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-bold text-base flex items-center gap-2">
+            <Sparkles className="h-5 w-5 text-ai" aria-hidden="true" />
+            <span>{SO.addBatch.intake.title}</span>
+          </h3>
+          {!geminiConfigured && (
+            <span className="text-xs font-semibold text-muted">{SO.notConfigured}</span>
+          )}
+        </div>
+        <p className="text-xs text-muted">{SO.addBatch.intake.subtitle}</p>
+        <form onSubmit={handleIntake} className="space-y-2">
+          <label htmlFor="ai-intake-text" className="sr-only">{SO.addBatch.intake.title}</label>
+          <textarea
+            id="ai-intake-text"
+            rows={3}
+            disabled={disabled || intakeBusy}
+            value={intakeText}
+            onChange={e => setIntakeText(e.target.value)}
+            placeholder={SO.addBatch.intake.placeholder}
+            className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+          />
+          <button
+            type="submit"
+            disabled={disabled || intakeBusy}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-ai hover:bg-ai-hover text-white font-bold py-3 disabled:opacity-50"
+          >
+            <Sparkles className="h-5 w-5" aria-hidden="true" />
+            <span>{intakeBusy ? SO.addBatch.intake.busy : SO.addBatch.intake.button}</span>
+          </button>
+        </form>
+        {intakeErr && <p role="alert" className="text-xs font-medium text-red-300">{intakeErr}</p>}
+        {intakeMsg && <p role="status" className="text-xs font-medium text-emerald-300">{intakeMsg}</p>}
       </div>
 
       {/* Optional photo scan (S1): never saves automatically */}

@@ -251,7 +251,7 @@ export default function AdminPage() {
               </label>
               <label className="block text-xs font-semibold text-muted">
                 <span className="mb-1 block">{SO.admin.ownerEmail}</span>
-                <input required type="email" name="ownerEmail" autoComplete="off" placeholder={SO.admin.ownerEmail} value={ownerEmail} onChange={e => setOwnerEmail(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <input required type="email" name="ownerEmail" autoComplete="new-password" placeholder={SO.admin.ownerEmail} value={ownerEmail} onChange={e => setOwnerEmail(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
               </label>
               <label className="block text-xs font-semibold text-muted">
                 <span className="mb-1 block">{SO.admin.ownerPassword}</span>

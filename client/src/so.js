@@ -170,7 +170,27 @@ export const SO = {
   // Add Batch
   addBatch: {
     title: 'Add a new batch',
-    subtitle: 'Register a medicine in about a minute',
+    subtitle: 'Let AI prepare the draft; you only review and confirm.',
+    intake: {
+      title: 'Add with AI',
+      subtitle: 'Describe the medicine and batch in one message. AI fills the draft; nothing is saved until you confirm.',
+      placeholder: 'e.g. Amoxicillin 500mg capsules, batch AMX-01, 20 units, expiry 2027-06, supplier Hargeisa Pharma, price $1.20',
+      button: 'Fill draft with AI',
+      busy: 'Reading description...',
+      empty: 'Describe the medicine and batch first.',
+      notice: 'AI filled the draft below. Check every field; unclear fields stay blank. Nothing is saved until you confirm.',
+      missing: 'Still needed',
+      missingLabels: {
+        medicineName: 'medicine name',
+        category: 'medicine form',
+        batchNo: 'batch number',
+        quantity: 'quantity',
+        expiryDate: 'expiry date',
+      },
+      notConfigured: 'AI is not configured. Use the standard form below.',
+      rateLimited: 'AI rate limit reached. Try again shortly or edit the draft below.',
+      failed: 'Could not read the description. Try again or edit the draft below.',
+    },
     scanTitle: 'Scan the package (optional)',
     scanButton: 'Take or upload a photo',
     scanning: 'Reading the image...',
