@@ -249,7 +249,7 @@ export default function StockPage({ user, disabled, onChanged, onRestockAsk }) {
                   <button
                     type="button"
                     onClick={() => onRestockAsk?.(item)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-primary/30 bg-primary/5 text-primary font-semibold px-3.5 py-2.5 text-sm"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-ai/30 bg-ai/5 text-ai font-semibold px-3.5 py-2.5 text-sm"
                   >
                     <Sparkles className="h-4 w-4" aria-hidden="true" />
                     {SO.stock.askAgent}

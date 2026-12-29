@@ -64,6 +64,8 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] C1 Live calculation consistency across Home/report/alerts/chat/daily summary, exact <=7d / 8-90d pharmacist wording, and scanned strength conflict checks
 - [x] S9 "Tiri kaydka" batch count screen, live low-stock ("Wuu sii dhammaanayaa") alerts clearing on restock, and last count date
 - [x] F6 Home redesign with theme variables (blue #1D4ED8 primary, violet #6D28D9 AI only), greeting, 3 big numbers, Sawir daawo CTA, top 5 actions, 5-line summary
+- [x] S10 Admin branch creation under existing Pro pharmacy (no new owner email), clear branch-limit messages, and violet-for-AI polish
+- [x] F8 Prevent browser auto-translation (`lang="so"`, `translate="no"`, `meta name="google" content="notranslate"`)
 - [ ] F7 Remaining screens aligned with new style (4 nav items: Hore, Ku dar, Daawooyinka, Warbixin; bell alerts; floating Kaaliye panel; Shaqaale in profile menu)
 
 ## 4. Testing (also after every task above)
@@ -76,6 +78,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] X2 Login rate limit, input validation, security headers, CORS
 - [ ] X3 HTTPS, secrets in .env, npm audit clean
 - [x] X4 The agent cannot choose pharmacyId; text from records is treated as data, not instructions
+- [x] X5 QA matrix: multi-branch & multi-pharmacy isolation, employee branch lock, branch limit, and unpaid read-only enforced on server
 
 ## 6. Maintenance
 - [ ] M1 Daily database backup using `mongodump` (steps in README) and one tested restore

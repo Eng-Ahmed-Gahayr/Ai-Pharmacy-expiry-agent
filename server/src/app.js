@@ -317,7 +317,10 @@ function createApp() {
         return res.status(403).json({ error: 'PRO_REQUIRED', message: 'The Pro plan is required to add branches' });
       }
       if (req.user.pharmacyIds.length >= (account.branchLimit || 1)) {
-        return res.status(409).json({ error: 'BRANCH_LIMIT_REACHED', message: 'The configured branch limit has been reached' });
+        return res.status(409).json({
+          error: 'BRANCH_LIMIT_REACHED',
+          message: `Waxaad gaadhay xadka laamaha ee qorshahaaga (${req.user.pharmacyIds.length}/${account.branchLimit || 1}).`,
+        });
       }
       createdBranch = await Pharmacy.create({
         name,
@@ -345,7 +348,10 @@ function createApp() {
       );
       if (updateResult.modifiedCount !== 1) {
         await Pharmacy.deleteOne({ _id: createdBranch._id, accountPharmacyId: account._id });
-        return res.status(409).json({ error: 'BRANCH_LIMIT_REACHED', message: 'The configured branch limit has been reached' });
+        return res.status(409).json({
+          error: 'BRANCH_LIMIT_REACHED',
+          message: `Waxaad gaadhay xadka laamaha ee qorshahaaga (${account.branchLimit || 1}/${account.branchLimit || 1}).`,
+        });
       }
       const owner = await User.findById(req.user.id).lean();
       return res.status(201).json({
@@ -546,23 +552,129 @@ function createApp() {
   app.get('/api/admin/pharmacies', requireAuth, requireRole('admin'), async (_req, res, next) => {
     try {
       const pharmacies = await Pharmacy.find().sort({ createdAt: -1 }).lean();
+      const countByAccount = new Map();
+      for (const p of pharmacies) {
+        const acctId = p.accountPharmacyId ? String(p.accountPharmacyId) : String(p._id);
+        countByAccount.set(acctId, (countByAccount.get(acctId) || 0) + 1);
+      }
       return res.json({
-        items: pharmacies.map(p => ({
-          id: String(p._id),
-          name: p.name,
-          city: p.city,
-          alertEmail: p.alertEmail || '',
-          thresholds: p.thresholds,
-          active: p.active !== false,
-          subscriptionStatus: p.subscriptionStatus || 'active',
-          subscriptionPlan: p.subscriptionPlan || 'basic',
-          branchLimit: p.branchLimit || 1,
-          monthlyPriceUsd: p.monthlyPriceUsd || 0,
-          accountPharmacyId: p.accountPharmacyId ? String(p.accountPharmacyId) : String(p._id),
-          createdAt: p.createdAt,
-        })),
+        items: pharmacies.map(p => {
+          const acctId = p.accountPharmacyId ? String(p.accountPharmacyId) : String(p._id);
+          const isRoot = acctId === String(p._id);
+          return {
+            id: String(p._id),
+            name: p.name,
+            city: p.city,
+            alertEmail: p.alertEmail || '',
+            thresholds: p.thresholds,
+            active: p.active !== false,
+            subscriptionStatus: p.subscriptionStatus || 'active',
+            subscriptionPlan: p.subscriptionPlan || 'basic',
+            branchLimit: p.branchLimit || 1,
+            branchCount: isRoot ? (countByAccount.get(acctId) || 1) : undefined,
+            monthlyPriceUsd: p.monthlyPriceUsd || 0,
+            accountPharmacyId: acctId,
+            createdAt: p.createdAt,
+          };
+        }),
       });
     } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Admin can add a branch under an existing Pro pharmacy without creating a new owner email.
+  app.post('/api/admin/pharmacies/:id/branches', requireAuth, requireRole('admin'), async (req, res, next) => {
+    let createdBranch = null;
+    try {
+      if (!mongoose.isValidObjectId(req.params.id)) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: 'Pharmacy not found' });
+      }
+      const target = await Pharmacy.findById(req.params.id).lean();
+      if (!target) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: 'Pharmacy not found' });
+      }
+      const rootId = target.accountPharmacyId || target._id;
+      const account = await Pharmacy.findById(rootId).lean();
+      if (!account || account.active === false) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: 'Root pharmacy account not found' });
+      }
+
+      const name = String(req.body?.name || '').trim();
+      const city = String(req.body?.city || '').trim();
+      const alertEmail = String(req.body?.alertEmail || '').trim().toLowerCase();
+      if (!name || name.length > 120 || !city || city.length > 120 || (alertEmail && !isValidEmail(alertEmail))) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'A valid branch name, city, and optional alert email are required' });
+      }
+
+      if (account.subscriptionPlan !== 'pro') {
+        return res.status(403).json({
+          error: 'PRO_REQUIRED',
+          message: 'Qorshaha Pro ayaa loo baahan yahay si laan loogu daro farmashigan.',
+        });
+      }
+
+      const limit = account.branchLimit || 1;
+      const currentCount = await Pharmacy.countDocuments({
+        $or: [{ _id: account._id }, { accountPharmacyId: account._id }],
+      });
+      if (currentCount >= limit) {
+        return res.status(409).json({
+          error: 'BRANCH_LIMIT_REACHED',
+          message: `Waxaad gaadhay xadka laamaha ee qorshahaaga (${currentCount}/${limit}).`,
+        });
+      }
+
+      createdBranch = await Pharmacy.create({
+        name,
+        city,
+        alertEmail,
+        thresholds: account.thresholds,
+        active: true,
+        subscriptionStatus: 'active',
+        accountPharmacyId: account._id,
+      });
+
+      const owner = await User.findOne({ role: 'owner', pharmacyId: account._id });
+      if (owner) {
+        if (!Array.isArray(owner.pharmacyIds) || owner.pharmacyIds.length === 0) {
+          owner.pharmacyIds = [account._id];
+          owner.accountPharmacyId = account._id;
+          await owner.save();
+        }
+        const updateResult = await User.updateOne(
+          {
+            _id: owner._id,
+            $expr: { $lt: [{ $size: { $ifNull: ['$pharmacyIds', []] } }, limit] },
+          },
+          { $addToSet: { pharmacyIds: createdBranch._id } }
+        );
+        if (updateResult.modifiedCount !== 1) {
+          await Pharmacy.deleteOne({ _id: createdBranch._id, accountPharmacyId: account._id });
+          createdBranch = null;
+          return res.status(409).json({
+            error: 'BRANCH_LIMIT_REACHED',
+            message: `Waxaad gaadhay xadka laamaha ee qorshahaaga (${limit}/${limit}).`,
+          });
+        }
+      }
+
+      return res.status(201).json({
+        item: {
+          id: String(createdBranch._id),
+          name: createdBranch.name,
+          city: createdBranch.city,
+          alertEmail: createdBranch.alertEmail || '',
+          subscriptionStatus: createdBranch.subscriptionStatus,
+          accountPharmacyId: String(account._id),
+        },
+        branchCount: currentCount + 1,
+        branchLimit: limit,
+      });
+    } catch (err) {
+      if (createdBranch) {
+        await Pharmacy.deleteOne({ _id: createdBranch._id });
+      }
       return next(err);
     }
   });

@@ -13,6 +13,8 @@ export default function AdminPage() {
   const [barcodeCatalogueDraft, setBarcodeCatalogueDraft] = useState(null);
   const [barcodeCatalogueSaving, setBarcodeCatalogueSaving] = useState(false);
   const [planDrafts, setPlanDrafts] = useState({});
+  const [branchDraft, setBranchDraft] = useState(null); // { pharmacyId, name, city, alertEmail }
+  const [branchSaving, setBranchSaving] = useState(false);
   const [jobWarning, setJobWarning] = useState(null);
 
   const [name, setName] = useState('');
@@ -111,6 +113,31 @@ export default function AdminPage() {
       await load();
     } catch (err) {
       setError(err.message || SO.genericError);
+    }
+  }
+
+  async function createAdminBranch(event, p) {
+    event.preventDefault();
+    if (!branchDraft || branchDraft.pharmacyId !== p.id) return;
+    setError('');
+    setMsg('');
+    setBranchSaving(true);
+    try {
+      await apiRequest(`/admin/pharmacies/${p.id}/branches`, {
+        method: 'POST',
+        body: {
+          name: branchDraft.name.trim(),
+          city: branchDraft.city.trim(),
+          alertEmail: branchDraft.alertEmail.trim(),
+        },
+      });
+      setBranchDraft(null);
+      setMsg(SO.admin.branchCreated);
+      await load();
+    } catch (err) {
+      setError(err.message || SO.genericError);
+    } finally {
+      setBranchSaving(false);
     }
   }
 
@@ -240,6 +267,36 @@ export default function AdminPage() {
                     </label>
                     <button type="submit" className="rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white">{SO.admin.savePlan}</button>
                   </form>
+                )}
+                {(!p.accountPharmacyId || p.accountPharmacyId === p.id) && p.subscriptionPlan === 'pro' && (
+                  <div className="basis-full mt-2 border-t border-slate-100 pt-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-muted">
+                        {SO.branches.limit}: <strong className="text-ink">{p.branchCount || 1} / {p.branchLimit || 1}</strong>
+                      </span>
+                      {(p.branchCount || 1) < (p.branchLimit || 1) ? (
+                        <button
+                          type="button"
+                          onClick={() => setBranchDraft(prev => prev?.pharmacyId === p.id ? null : { pharmacyId: p.id, name: '', city: p.city || 'Hargeysa', alertEmail: '' })}
+                          className="rounded-lg border border-primary/40 bg-primary/5 text-primary px-3 py-1.5 text-xs font-bold"
+                        >
+                          {SO.admin.addBranchBtn}
+                        </button>
+                      ) : (
+                        <span className="rounded-full bg-amber-100 text-amber-950 px-2.5 py-1 text-xs font-bold">
+                          {SO.admin.branchLimitReached} ({p.branchCount || 1}/{p.branchLimit || 1})
+                        </span>
+                      )}
+                    </div>
+                    {branchDraft?.pharmacyId === p.id && (
+                      <form onSubmit={event => createAdminBranch(event, p)} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                        <input required maxLength={120} placeholder={SO.branches.name} value={branchDraft.name} onChange={e => setBranchDraft(prev => ({ ...prev, name: e.target.value }))} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                        <input required maxLength={120} placeholder={SO.branches.city} value={branchDraft.city} onChange={e => setBranchDraft(prev => ({ ...prev, city: e.target.value }))} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                        <input type="email" placeholder={SO.branches.email} value={branchDraft.alertEmail} onChange={e => setBranchDraft(prev => ({ ...prev, alertEmail: e.target.value }))} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                        <button type="submit" disabled={branchSaving} className="rounded-lg bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-50">{SO.branches.add}</button>
+                      </form>
+                    )}
+                  </div>
                 )}
               </div>
             ))}

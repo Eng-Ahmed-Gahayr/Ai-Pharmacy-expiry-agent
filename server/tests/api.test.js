@@ -2964,3 +2964,220 @@ describe('STEP 2: Tiri kaydka and Low-Stock UX', () => {
     assert.equal(alertsAfter.data.items.some(a => a.medicineId === String(med._id)), false);
   });
 });
+
+describe('QA: Admin Branch Creation, Multi-Branch Isolation, Limits, and Unpaid Read-Only', () => {
+  it('lets admin add a branch under an existing Pro pharmacy with no new owner email and enforces branch limit', async () => {
+    // Create a fresh Pro pharmacy root account for clean QA assertions
+    const created = await api('/api/admin/pharmacies', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'QA Root Pharmacy',
+        city: 'Hargeysa',
+        owner: { name: 'QA Owner', email: 'qaowner@test.local', password: 'QaPassword123!' },
+      },
+    });
+    assert.equal(created.status, 201);
+    const rootId = created.data.pharmacy.id;
+
+    // Basic plan must reject admin branch creation
+    const basicFail = await api(`/api/admin/pharmacies/${rootId}/branches`, {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'QA Basic Branch', city: 'Berbera' },
+    });
+    assert.equal(basicFail.status, 403);
+    assert.equal(basicFail.data.error, 'PRO_REQUIRED');
+
+    // Upgrade to Pro with branchLimit = 2
+    const upgrade = await api(`/api/admin/pharmacies/${rootId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { subscriptionPlan: 'pro', branchLimit: 2, monthlyPriceUsd: 25 },
+    });
+    assert.equal(upgrade.status, 200);
+
+    // Admin adds Branch 2 with NO new owner email
+    const addB2 = await api(`/api/admin/pharmacies/${rootId}/branches`, {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'QA Branch 2', city: 'Burco' },
+    });
+    assert.equal(addB2.status, 201);
+    assert.equal(addB2.data.branchCount, 2);
+    assert.equal(addB2.data.branchLimit, 2);
+    const branch2Id = addB2.data.item.id;
+
+    // Admin list shows accurate branchCount
+    const listAdmin = await api('/api/admin/pharmacies', { token: adminToken });
+    const rootItem = listAdmin.data.items.find(p => p.id === rootId);
+    assert.equal(rootItem.branchCount, 2);
+
+    // Branch limit (2/2) enforced on server for BOTH admin and owner
+    const adminOver = await api(`/api/admin/pharmacies/${rootId}/branches`, {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'QA Branch 3', city: 'Borama' },
+    });
+    assert.equal(adminOver.status, 409);
+    assert.equal(adminOver.data.error, 'BRANCH_LIMIT_REACHED');
+    assert.match(adminOver.data.message, /xadka laamaha/i);
+
+    const qaOwnerUser = await User.findOne({ email: 'qaowner@test.local' }).lean();
+    assert.ok(qaOwnerUser);
+    const qaOwnerToken = signToken(qaOwnerUser);
+    const meOwner = await api('/api/auth/me', { token: qaOwnerToken });
+    assert.equal(meOwner.status, 200);
+    assert.equal(meOwner.data.branches.length, 2);
+
+    const ownerOver = await api('/api/branches', {
+      method: 'POST',
+      token: qaOwnerToken,
+      body: { name: 'QA Owner Over', city: 'Borama' },
+    });
+    assert.equal(ownerOver.status, 409);
+    assert.equal(ownerOver.data.error, 'BRANCH_LIMIT_REACHED');
+    assert.match(ownerOver.data.message, /xadka laamaha/i);
+
+    // Create an employee in Branch 1 and verify they CANNOT access Branch 2
+    const empCreate = await api('/api/staff', {
+      method: 'POST',
+      token: qaOwnerToken,
+      headers: { 'X-Pharmacy-Id': rootId },
+      body: { name: 'QA Branch1 Emp', email: 'qaemp1@test.local', password: 'QaEmpPassword123!' },
+    });
+    assert.equal(empCreate.status, 201);
+    const qaEmpUser = await User.findOne({ email: 'qaemp1@test.local' }).lean();
+    assert.ok(qaEmpUser);
+    const qaEmpToken = signToken(qaEmpUser);
+
+    const empBranch2Blocked = await api('/api/batches', {
+      token: qaEmpToken,
+      headers: { 'X-Pharmacy-Id': branch2Id },
+    });
+    assert.equal(empBranch2Blocked.status, 403);
+    assert.equal(empBranch2Blocked.data.error, 'FORBIDDEN');
+
+    // Add distinct stock to Branch 1 vs Branch 2 -> live numbers & alerts stay isolated per branch
+    const b1Batch = await api('/api/batches', {
+      method: 'POST',
+      token: qaOwnerToken,
+      headers: { 'X-Pharmacy-Id': rootId },
+      body: {
+        medicineName: 'Branch1Only',
+        category: 'Tablet',
+        batchNo: 'BR1-01',
+        quantity: 10,
+        expiryDate: '2027-01-10',
+        purchasePrice: 3,
+      },
+    });
+    assert.equal(b1Batch.status, 201);
+    const b2Batch = await api('/api/batches', {
+      method: 'POST',
+      token: qaOwnerToken,
+      headers: { 'X-Pharmacy-Id': branch2Id },
+      body: {
+        medicineName: 'Branch2Only',
+        category: 'Tablet',
+        batchNo: 'BR2-01',
+        quantity: 4,
+        expiryDate: '2027-01-10',
+        purchasePrice: 5,
+      },
+    });
+    assert.equal(b2Batch.status, 201);
+
+    const dash1 = await api('/api/dashboard', { token: qaOwnerToken, headers: { 'X-Pharmacy-Id': rootId } });
+    const dash2 = await api('/api/dashboard', { token: qaOwnerToken, headers: { 'X-Pharmacy-Id': branch2Id } });
+    assert.equal(dash1.data.valueAtRisk, 30);
+    assert.equal(dash2.data.valueAtRisk, 20);
+
+    // Branch 1 cannot modify Branch 2's batch
+    const crossBranchAction = await api(`/api/batches/${b2Batch.data.item.id}/actions`, {
+      method: 'POST',
+      token: qaOwnerToken,
+      headers: { 'X-Pharmacy-Id': rootId },
+      body: { type: 'removed', confirm: true },
+    });
+    assert.equal(crossBranchAction.status, 404);
+
+    // Branch 1 cannot see Pharmacy B's batch, alert, staff, or medicine
+    const propB = await AgentProposal.create({
+      pharmacyId: pharmB.id,
+      createdBy: (await User.findOne({ email: 'ownerb@test.local' }).lean())._id,
+      kind: 'stock_action',
+      batchId: batchB1.id,
+      type: 'removed',
+      status: 'pending',
+    });
+    const crossPropConfirm = await api(`/api/agent/proposals/${propB._id}/confirm`, {
+      method: 'POST',
+      token: qaOwnerToken,
+      body: { confirm: true },
+    });
+    assert.equal(crossPropConfirm.status, 404);
+    const crossPropCancel = await api(`/api/agent/proposals/${propB._id}/cancel`, {
+      method: 'POST',
+      token: qaOwnerToken,
+    });
+    assert.equal(crossPropCancel.status, 404);
+    const crossPropEdit = await api(`/api/agent/proposals/${propB._id}`, {
+      method: 'PATCH',
+      token: qaOwnerToken,
+      body: { type: 'finished' },
+    });
+    assert.equal(crossPropEdit.status, 404);
+
+    // Unpaid read-only (402) enforced across ALL write routes including stock count & branches
+    await api(`/api/admin/pharmacies/${rootId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { subscriptionStatus: 'unpaid' },
+    });
+    const unpaidBatch = await api('/api/batches', {
+      method: 'POST',
+      token: qaOwnerToken,
+      headers: { 'X-Pharmacy-Id': rootId },
+      body: { medicineName: 'Blocked', category: 'Tablet', batchNo: 'BLK-1', quantity: 1, expiryDate: '2028-01' },
+    });
+    assert.equal(unpaidBatch.status, 402);
+
+    const unpaidCount = await api('/api/stock/count', {
+      method: 'POST',
+      token: qaOwnerToken,
+      headers: { 'X-Pharmacy-Id': rootId },
+      body: { confirm: true, counts: [{ batchId: b1Batch.data.item.id, remainingQuantity: 2 }] },
+    });
+    assert.equal(unpaidCount.status, 402);
+
+    const unpaidAction = await api(`/api/batches/${b1Batch.data.item.id}/actions`, {
+      method: 'POST',
+      token: qaOwnerToken,
+      headers: { 'X-Pharmacy-Id': rootId },
+      body: { type: 'finished', confirm: true },
+    });
+    assert.equal(unpaidAction.status, 402);
+
+    const unpaidBranch = await api('/api/branches', {
+      method: 'POST',
+      token: qaOwnerToken,
+      body: { name: 'Blocked Branch', city: 'Hargeysa' },
+    });
+    assert.equal(unpaidBranch.status, 402);
+
+    const unpaidReadStillWorks = await api('/api/dashboard', {
+      token: qaOwnerToken,
+      headers: { 'X-Pharmacy-Id': rootId },
+    });
+    assert.equal(unpaidReadStillWorks.status, 200);
+    assert.equal(unpaidReadStillWorks.data.valueAtRisk, 30);
+
+    // Restore active status for cleanliness
+    await api(`/api/admin/pharmacies/${rootId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { subscriptionStatus: 'active' },
+    });
+  });
+});

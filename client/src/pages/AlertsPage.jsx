@@ -190,7 +190,7 @@ export default function AlertsPage({ user, disabled, onChanged, onRestockAsk }) 
                       type="button"
                       disabled={disabled}
                       onClick={() => onRestockAsk?.({ name: a.medicineName, strength: a.strength, availableQuantity: a.availableQuantity, lowStockThreshold: a.threshold })}
-                      className="inline-flex items-center gap-1 rounded-lg bg-primary text-white font-semibold px-3 py-1.5 min-h-[36px] disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg bg-ai hover:bg-ai-hover text-white font-semibold px-3 py-1.5 min-h-[36px] disabled:opacity-50"
                     >
                       <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                       {SO.stock.askAgent}

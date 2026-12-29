@@ -466,7 +466,7 @@ export default function AgentPage({ disabled, onChanged, initialMessage = '', on
       <div className="shrink-0 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-lg font-bold flex items-center gap-1.5 leading-tight">
-            <Sparkles className="h-5 w-5 text-primary shrink-0" aria-hidden="true" />
+            <Sparkles className="h-5 w-5 text-ai shrink-0" aria-hidden="true" />
             <span className="truncate">{SO.agent.title}</span>
           </h2>
           <p className="text-[11px] text-muted truncate">{SO.agent.safetyNote}</p>
@@ -476,7 +476,7 @@ export default function AgentPage({ disabled, onChanged, initialMessage = '', on
             type="button"
             onClick={() => setActiveTab('chat')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg min-h-[36px] ${
-              activeTab === 'chat' ? 'bg-primary text-white' : 'text-ink'
+              activeTab === 'chat' ? 'bg-ai text-white' : 'text-ink'
             }`}
           >
             {SO.agent.chatTab}
@@ -706,7 +706,7 @@ export default function AgentPage({ disabled, onChanged, initialMessage = '', on
               {!geminiConfigured && <span className="text-xs text-muted">{SO.notConfigured}</span>}
             </div>
             {summary && <p className="text-sm whitespace-pre-line">{summary.summaryText}</p>}
-            <button disabled={disabled} onClick={runSummary} className="rounded-xl bg-primary text-white font-semibold px-4 py-2 text-sm disabled:opacity-50">
+            <button disabled={disabled} onClick={runSummary} className="rounded-xl bg-ai hover:bg-ai-hover text-white font-semibold px-4 py-2 text-sm disabled:opacity-50">
               {SO.agent.generateSummary}
             </button>
           </div>
