@@ -844,7 +844,118 @@ function createApp() {
 
   app.get('/api/stock', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
     try {
-      return res.json({ items: await getMedicineStock(req.user.pharmacyId) });
+      const items = await getMedicineStock(req.user.pharmacyId);
+      const lastCountedAt = items
+        .map(i => i.lastCountedAt ? new Date(i.lastCountedAt) : null)
+        .filter(Boolean)
+        .sort((a, b) => b - a)[0] || null;
+      return res.json({
+        items,
+        lowStockCount: items.filter(i => i.needsRestock).length,
+        lastCountedAt,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // "Tiri kaydka": confirm physical remaining quantities per batch, log in ActionLog, refresh low-stock alerts & summary.
+  app.post('/api/stock/count', requireAuth, requireRole('owner', 'employee'), requireWritableSubscription, async (req, res, next) => {
+    try {
+      if (req.body?.confirm !== true) {
+        return res.status(400).json({
+          error: 'CONFIRMATION_REQUIRED',
+          message: 'Explicit human confirmation (confirm: true) is required',
+        });
+      }
+      const rawCounts = Array.isArray(req.body?.counts) ? req.body.counts : [];
+      if (rawCounts.length === 0 || rawCounts.length > 200) {
+        return res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'counts must be a non-empty array (max 200 batches)',
+        });
+      }
+
+      const parsedCounts = [];
+      const seen = new Set();
+      for (const entry of rawCounts) {
+        const batchId = String(entry?.batchId || '').trim();
+        const qtyRaw = entry?.remainingQuantity ?? entry?.quantity;
+        const qty = Number(qtyRaw);
+        if (!batchId || !mongoose.isValidObjectId(batchId)) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid batchId in counts' });
+        }
+        if (seen.has(batchId)) continue;
+        seen.add(batchId);
+        if (qtyRaw === '' || qtyRaw === null || qtyRaw === undefined || !Number.isInteger(qty) || qty < 0 || qty > 1000000) {
+          return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'remainingQuantity must be an integer >= 0' });
+        }
+        parsedCounts.push({
+          batchId,
+          remainingQuantity: qty,
+          note: typeof entry?.note === 'string' ? entry.note.trim().slice(0, 300) : '',
+        });
+      }
+
+      const ids = parsedCounts.map(c => c.batchId);
+      const batches = await Batch.find({ _id: { $in: ids }, pharmacyId: req.user.pharmacyId });
+      const batchById = new Map(batches.map(b => [String(b._id), b]));
+
+      for (const entry of parsedCounts) {
+        const b = batchById.get(entry.batchId);
+        if (!b) {
+          return res.status(404).json({ error: 'NOT_FOUND', message: 'Batch not found in this pharmacy' });
+        }
+        if (b.status === 'removed') {
+          return res.status(400).json({ error: 'BATCH_REMOVED', message: 'Cannot count a removed batch' });
+        }
+      }
+
+      const now = new Date();
+      const logs = [];
+      for (const entry of parsedCounts) {
+        const batch = batchById.get(entry.batchId);
+        const prevQty = batch.quantity;
+        const newQty = entry.remainingQuantity;
+        batch.quantity = newQty;
+        batch.lastCountedAt = now;
+        if (newQty === 0 && batch.status === 'active') {
+          batch.status = 'finished';
+        } else if (newQty > 0 && batch.status === 'finished') {
+          batch.status = 'active';
+        }
+        await batch.save();
+
+        const log = await ActionLog.create({
+          pharmacyId: req.user.pharmacyId,
+          userId: req.user.id,
+          batchId: batch._id,
+          action: `stock_count:${prevQty}->${newQty}`,
+          type: 'stock_count',
+          previousQuantity: prevQty,
+          newQuantity: newQty,
+          source: 'user',
+          note: entry.note || 'Tiri kaydka',
+        });
+        logs.push({
+          id: String(log._id),
+          batchId: String(batch._id),
+          previousQuantity: prevQty,
+          newQuantity: newQty,
+          createdAt: log.createdAt,
+        });
+      }
+
+      await onStockChanged(req.user.pharmacyId, req.pharmacy, { now });
+      const items = await getMedicineStock(req.user.pharmacyId, { now });
+      return res.json({
+        ok: true,
+        updatedCount: logs.length,
+        lastCountedAt: now,
+        lowStockCount: items.filter(i => i.needsRestock).length,
+        logs,
+        items,
+      });
     } catch (err) {
       return next(err);
     }
@@ -1237,16 +1348,25 @@ function createApp() {
     try {
       const items = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
       const summary = summarizeBatches(items);
-      const [liveAlerts, jobWarning, latestSummary] = await Promise.all([
+      const [liveAlerts, jobWarning, latestSummary, stockItems] = await Promise.all([
         getLiveAlerts(req.user.pharmacyId, req.pharmacy, { unreadOnly: true, limit: 200 }),
         checkJobWarning(),
         DailySummary.findOne({ pharmacyId: req.user.pharmacyId }).sort({ dateKey: -1 }).lean(),
+        getMedicineStock(req.user.pharmacyId),
       ]);
       const unreadAlerts = liveAlerts.unreadCount;
+      const lowStockItems = stockItems.filter(item => item.needsRestock);
+      const lastCountedAt = stockItems
+        .map(i => i.lastCountedAt ? new Date(i.lastCountedAt) : null)
+        .filter(Boolean)
+        .sort((a, b) => b - a)[0] || null;
 
       return res.json({
         ...summary,
         unreadAlerts,
+        lowStockCount: lowStockItems.length,
+        lowStockItems: lowStockItems.slice(0, 5),
+        lastCountedAt,
         jobWarning,
         latestSummary: latestSummary ? {
           dateKey: latestSummary.dateKey,

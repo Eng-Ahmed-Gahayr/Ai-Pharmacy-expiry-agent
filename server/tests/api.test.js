@@ -2834,3 +2834,133 @@ describe('STEP 1: Live Consistency, Expiry Wording, Strength Conflict', () => {
     assert.equal(scanRes.data.draft.strength, '');
   });
 });
+
+describe('STEP 2: Tiri kaydka and Low-Stock UX', () => {
+  it('saves per-batch counts only on confirm, logs ActionLog, tracks lastCountedAt, and clears low-stock alerts on restock', async () => {
+    const med = await Medicine.create({
+      pharmacyId: pharmA.id,
+      name: 'Step2CountMed',
+      strength: '250mg',
+      category: 'Tablet',
+      lowStockThreshold: 10,
+    });
+    const b1 = await Batch.create({
+      pharmacyId: pharmA.id,
+      medicineId: med._id,
+      batchNo: 'S2-B1',
+      quantity: 8,
+      expiryDate: new Date('2035-06-30T00:00:00.000Z'),
+      status: 'active',
+    });
+    const b2 = await Batch.create({
+      pharmacyId: pharmA.id,
+      medicineId: med._id,
+      batchNo: 'S2-B2',
+      quantity: 7,
+      expiryDate: new Date('2035-07-31T00:00:00.000Z'),
+      status: 'active',
+    });
+    const bExpired = await Batch.create({
+      pharmacyId: pharmA.id,
+      medicineId: med._id,
+      batchNo: 'S2-EXP',
+      quantity: 50,
+      expiryDate: new Date('2020-01-31T00:00:00.000Z'),
+      status: 'active',
+    });
+    const bRemoved = await Batch.create({
+      pharmacyId: pharmA.id,
+      medicineId: med._id,
+      batchNo: 'S2-REM',
+      quantity: 0,
+      expiryDate: new Date('2035-08-31T00:00:00.000Z'),
+      status: 'removed',
+    });
+
+    // Requires explicit confirm: true
+    const noConfirm = await api('/api/stock/count', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { counts: [{ batchId: String(b1._id), remainingQuantity: 4 }] },
+    });
+    assert.equal(noConfirm.status, 400);
+    assert.equal(noConfirm.data.error, 'CONFIRMATION_REQUIRED');
+
+    // Cross-pharmacy batch rejected
+    const cross = await api('/api/stock/count', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { confirm: true, counts: [{ batchId: batchB1.id, remainingQuantity: 1 }] },
+    });
+    assert.equal(cross.status, 404);
+
+    // Removed batch rejected
+    const remErr = await api('/api/stock/count', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { confirm: true, counts: [{ batchId: String(bRemoved._id), remainingQuantity: 5 }] },
+    });
+    assert.equal(remErr.status, 400);
+    assert.equal(remErr.data.error, 'BATCH_REMOVED');
+
+    // Confirm count -> drops usable stock to 4 + 3 = 7 (<= 10), ignores expired 50!
+    const countLow = await api('/api/stock/count', {
+      method: 'POST',
+      token: empAToken,
+      body: {
+        confirm: true,
+        counts: [
+          { batchId: String(b1._id), remainingQuantity: 4 },
+          { batchId: String(b2._id), remainingQuantity: 3 },
+        ],
+      },
+    });
+    assert.equal(countLow.status, 200);
+    assert.equal(countLow.data.updatedCount, 2);
+    assert.ok(countLow.data.lastCountedAt);
+
+    const medStockLow = countLow.data.items.find(i => i.id === String(med._id));
+    assert.equal(medStockLow.availableQuantity, 7);
+    assert.equal(medStockLow.needsRestock, true);
+    assert.equal(medStockLow.statusMessage, 'Wuu sii dhammaanayaa');
+    assert.ok(medStockLow.lastCountedAt);
+    assert.equal(medStockLow.batches.some(b => b.id === String(bRemoved._id)), false);
+    assert.equal(medStockLow.batches.some(b => b.id === String(bExpired._id)), true);
+
+    // ActionLog recorded with type='stock_count'
+    const logRes = await api(`/api/actions?batchId=${b1._id}`, { token: ownerAToken });
+    assert.equal(logRes.data.items[0].type, 'stock_count');
+    assert.equal(logRes.data.items[0].previousQuantity, 8);
+    assert.equal(logRes.data.items[0].newQuantity, 4);
+
+    // No duplicate active low-stock alert even after counting again at low level
+    await api('/api/stock/count', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { confirm: true, counts: [{ batchId: String(b1._id), remainingQuantity: 4 }] },
+    });
+    const alertsLow = await api('/api/alerts?level=low_stock', { token: ownerAToken });
+    const matchingLow = alertsLow.data.items.filter(a => a.medicineId === String(med._id));
+    assert.equal(matchingLow.length, 1);
+    assert.ok(matchingLow[0].message.includes('wuu sii dhammaanayaa'));
+
+    // Dashboard exposes low-stock item & lastCountedAt
+    const dash = await api('/api/dashboard', { token: ownerAToken });
+    assert.ok(dash.data.lowStockCount >= 1);
+    assert.ok(dash.data.lastCountedAt);
+
+    // Restock above minimum -> alert clears automatically!
+    const countRestocked = await api('/api/stock/count', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { confirm: true, counts: [{ batchId: String(b1._id), remainingQuantity: 12 }] },
+    });
+    assert.equal(countRestocked.status, 200);
+    const medStockOk = countRestocked.data.items.find(i => i.id === String(med._id));
+    assert.equal(medStockOk.availableQuantity, 15);
+    assert.equal(medStockOk.needsRestock, false);
+
+    const alertsAfter = await api('/api/alerts?level=low_stock', { token: ownerAToken });
+    assert.equal(alertsAfter.data.items.some(a => a.medicineId === String(med._id)), false);
+  });
+});

@@ -60,6 +60,14 @@ These requirements enable the MVP to operate safely and reliably, and are tracke
 - **Photo scan (`S1`):** Scan medicine packaging; unclear fields remain empty and user confirms before saving.
 - **Subscription enforcement (`M4`):** Unpaid accounts become read-only while keeping data intact.
 
+## Low Stock & Stock Count Extension (Beyond MVP)
+- **Extension note:** Low-stock monitoring and the **"Tiri kaydka"** screen extend the four-feature MVP so pharmacies can count remaining shelf quantities per batch and avoid running out of essential stock. No billing, POS checkout, customer tracking, or sales revenue features are added here.
+- **"Tiri kaydka" (batch stock count):** Staff enter the remaining integer quantity per active batch and save only after clicking `Xaqiiji`. Every confirmed count updates batch stock, updates the batch's last count date, and records a `stock_count` entry in `ActionLog`.
+- **Optional minimum per medicine:** Each medicine may have an optional `lowStockThreshold` (`0` disables the alert).
+- **Usable stock calculation:** Computed deterministically in code by summing non-expired, active (not removed or finished) batches for each medicine.
+- **Low-stock alert:** When usable stock is at or below the medicine's minimum (and minimum > 0), show **"Wuu sii dhammaanayaa"** without duplicates. The alert clears automatically when usable stock is restocked above the minimum.
+- **Last count date:** Shown per medicine and per batch so staff can see when stock was last verified.
+
 ## Out of Scope
 - Sales / point-of-sale (POS) transactions
 - Patient management or patient records

@@ -59,6 +59,7 @@ const batch = new Schema({
   supplier: { type: String, trim: true, default: '' },
   purchasePrice: { type: Number, min: 0 }, // qiimaha hal xabbo
   status: { type: String, enum: ['active', 'removed', 'finished'], default: 'active' },
+  lastCountedAt: { type: Date, default: null },
 }, opts);
 batch.index({ pharmacyId: 1, medicineId: 1, batchNo: 1 }, { unique: true });
 batch.index({ pharmacyId: 1, expiryDate: 1 });

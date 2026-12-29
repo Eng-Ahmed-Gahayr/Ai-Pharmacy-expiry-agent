@@ -42,6 +42,7 @@ function enrichBatch(batchDoc, medById, thresholds, now = new Date()) {
     valueAtRisk: isActive && bucket !== 'normal' && batchDoc.purchasePrice != null
       ? batchDoc.quantity * batchDoc.purchasePrice
       : 0,
+    lastCountedAt: batchDoc.lastCountedAt || null,
     createdAt: batchDoc.createdAt,
     updatedAt: batchDoc.updatedAt,
   };
@@ -62,27 +63,59 @@ async function getEnrichedBatches(pharmacyId, pharmacy, { now = new Date() } = {
 async function getMedicineStock(pharmacyId, { now = new Date() } = {}) {
   const [medicines, batches] = await Promise.all([
     Medicine.find({ pharmacyId }).sort({ name: 1 }).lean(),
-    Batch.find({ pharmacyId, status: 'active', quantity: { $gt: 0 } }).lean(),
+    Batch.find({ pharmacyId, status: { $ne: 'removed' } }).sort({ expiryDate: 1 }).lean(),
   ]);
   const availableByMedicine = new Map(medicines.map(m => [String(m._id), 0]));
+  const lastCountByMedicine = new Map();
+  const batchesByMedicine = new Map(medicines.map(m => [String(m._id), []]));
+
   for (const batch of batches) {
-    if (daysLeft(batch.expiryDate, now) < 0) continue;
     const medicineId = String(batch.medicineId);
-    if (availableByMedicine.has(medicineId)) {
+    if (!batchesByMedicine.has(medicineId)) continue;
+
+    if (batch.lastCountedAt) {
+      const prev = lastCountByMedicine.get(medicineId);
+      const ts = new Date(batch.lastCountedAt);
+      if (!prev || ts > prev) lastCountByMedicine.set(medicineId, ts);
+    }
+
+    const days = daysLeft(batch.expiryDate, now);
+    const isExpired = days < 0;
+    if (batch.status === 'active' && batch.quantity > 0 && !isExpired) {
       availableByMedicine.set(medicineId, availableByMedicine.get(medicineId) + batch.quantity);
     }
+
+    // Include active batches (and non-removed zero-qty finished batches only if recently counted) for "Tiri kaydka".
+    if (batch.status === 'active') {
+      batchesByMedicine.get(medicineId).push({
+        id: String(batch._id),
+        batchNo: batch.batchNo,
+        quantity: batch.quantity,
+        expiryDate: formatUtcDate(batch.expiryDate),
+        days,
+        isExpired,
+        status: batch.status,
+        lastCountedAt: batch.lastCountedAt || null,
+      });
+    }
   }
+
   return medicines.map(m => {
-    const availableQuantity = availableByMedicine.get(String(m._id)) || 0;
+    const id = String(m._id);
+    const availableQuantity = availableByMedicine.get(id) || 0;
     const lowStockThreshold = Number.isInteger(m.lowStockThreshold) ? m.lowStockThreshold : 0;
+    const needsRestock = lowStockThreshold > 0 && availableQuantity <= lowStockThreshold;
     return {
-      id: String(m._id),
+      id,
       name: m.name,
       strength: m.strength || '',
       category: m.category,
       availableQuantity,
       lowStockThreshold,
-      needsRestock: lowStockThreshold > 0 && availableQuantity <= lowStockThreshold,
+      needsRestock,
+      statusMessage: needsRestock ? 'Wuu sii dhammaanayaa' : '',
+      lastCountedAt: lastCountByMedicine.get(id) || null,
+      batches: batchesByMedicine.get(id) || [],
     };
   });
 }
