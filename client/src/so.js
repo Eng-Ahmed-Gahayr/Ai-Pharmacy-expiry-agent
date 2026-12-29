@@ -85,9 +85,19 @@ export const SO = {
     rateLimited: 'Isku dayo badan ayaad samaysay. Fadlan waxyar sug.',
   },
 
-  // Dashboard
+  // Dashboard (Home)
   dashboard: {
+    greeting: 'Salaan',
+    greetingSubtitle: 'Waa kuwan arrimaha ugu muhiimsan ee farmashigaaga maanta.',
     title: 'Xarunta Warbixinta',
+    metricExpired: 'Dhacay',
+    metricUrgent30: '30 maalmood gudahood',
+    metricMoneyAtRisk: 'Lacagta khatarta ku jirta',
+    scanMedicineCta: 'Sawir daawo',
+    actionsTitle: 'Tallaabooyinka maanta',
+    actionsSubtitle: 'Ugu badnaan 5 arrimood oo mudnaan leh',
+    actionsEmpty: 'Maanta wax degdeg ah ma jiraan. Si fiican ayaad u socotaa.',
+    lowStockActionMeta: 'La heli karo',
     availableStock: 'Kaydka la heli karo (aan dhicin)',
     expiredStock: 'Kaydka dhacay (la soocay)',
     valueAtRisk: 'Qiimaha khatarta ku jira',

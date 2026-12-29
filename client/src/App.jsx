@@ -226,7 +226,7 @@ export default function App() {
           <AdminPage />
         ) : (
           <>
-            {page === 'dashboard' && <DashboardPage onNavigate={navigate} refreshKey={refreshKey} />}
+            {page === 'dashboard' && <DashboardPage user={user} pharmacy={pharmacy} onNavigate={navigate} refreshKey={refreshKey} />}
             {page === 'add' && (
               <AddBatchPage
                 disabled={isUnpaid}

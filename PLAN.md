@@ -63,7 +63,7 @@ Status is always shown with a word and icon too, never color alone. Mobile first
 - [x] S8 Batch-level sale deduction: review the quantity being sold, reduce stock only on `Xaqiiji`, and record the movement in ActionLog; no prices, customers, or revenue
 - [x] C1 Live calculation consistency across Home/report/alerts/chat/daily summary, exact <=7d / 8-90d pharmacist wording, and scanned strength conflict checks
 - [x] S9 "Tiri kaydka" batch count screen, live low-stock ("Wuu sii dhammaanayaa") alerts clearing on restock, and last count date
-- [ ] F6 Home redesign with theme variables (blue #1D4ED8 primary, violet #6D28D9 AI only), greeting, 3 big numbers, Sawir daawo CTA, top 5 actions, 5-line summary
+- [x] F6 Home redesign with theme variables (blue #1D4ED8 primary, violet #6D28D9 AI only), greeting, 3 big numbers, Sawir daawo CTA, top 5 actions, 5-line summary
 - [ ] F7 Remaining screens aligned with new style (4 nav items: Hore, Ku dar, Daawooyinka, Warbixin; bell alerts; floating Kaaliye panel; Shaqaale in profile menu)
 
 ## 4. Testing (also after every task above)
