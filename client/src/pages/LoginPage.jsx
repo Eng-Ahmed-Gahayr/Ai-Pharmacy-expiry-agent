@@ -24,6 +24,7 @@ export default function LoginPage({ onLogin, onBack }) {
       if (err.status === 429) setError(SO.login.rateLimited);
       else if (err.code === 'ACCOUNT_DISABLED' || err.code === 'PHARMACY_DISABLED') setError(SO.login.disabled);
       else if (err.status === 401) setError(SO.login.invalid);
+      else if (err.status && err.message) setError(err.message);
       else setError(SO.networkError);
     } finally {
       setLoading(false);

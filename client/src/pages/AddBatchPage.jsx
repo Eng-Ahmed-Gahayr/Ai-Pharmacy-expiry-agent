@@ -276,8 +276,6 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       });
       setDraft({ ...EMPTY_DRAFT, ...(res.draft || {}) });
       setStrengthConflict(res.strengthConflict || null);
-      setBarcodeSource('');
-      setBarcode('');
       setChatMessages(prev => [...prev, { role: 'assistant', text: res.reply || '' }]);
     } catch (err) {
       let reply = SO.addBatch.intake.failed;
@@ -656,7 +654,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
             {strengthConflict.message}
           </div>
         )}
-        {missingFields.length > 0 && (
+        {draftHasAny && missingFields.length > 0 && (
           <div className="rounded-lg bg-amber-100 border border-amber-300 text-amber-950 px-3 py-2.5 text-xs flex items-start gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
