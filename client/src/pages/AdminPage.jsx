@@ -1,7 +1,32 @@
-import { useEffect, useState, useCallback } from 'react';
-import { Building2, Users, FileText, Barcode, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { Building2, Users, FileText, Barcode, AlertTriangle, CheckCircle2, XCircle, Sparkles, Send } from 'lucide-react';
 import { apiRequest } from '../api';
 import { SO } from '../so';
+
+const EMPTY_PHARMACY_DRAFT = {
+  name: '',
+  city: '',
+  alertEmail: '',
+  ownerName: '',
+  ownerEmail: '',
+};
+
+function computePharmacyMissing(draft) {
+  const missing = [];
+  if (!String(draft?.name || '').trim()) missing.push('name');
+  if (!String(draft?.city || '').trim()) missing.push('city');
+  if (!String(draft?.ownerName || '').trim()) missing.push('ownerName');
+  if (!String(draft?.ownerEmail || '').trim()) missing.push('ownerEmail');
+  return missing;
+}
+
+function computePharmacyInvalid(draft) {
+  const invalid = [];
+  const validEmail = value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || '').trim());
+  if (draft?.ownerEmail && !validEmail(draft.ownerEmail)) invalid.push('ownerEmail');
+  if (draft?.alertEmail && !validEmail(draft.alertEmail)) invalid.push('alertEmail');
+  return invalid;
+}
 
 export default function AdminPage() {
   const [tab, setTab] = useState('pharmacies');
@@ -19,14 +44,21 @@ export default function AdminPage() {
   const [backups, setBackups] = useState([]);
   const [backupWarning, setBackupWarning] = useState(null);
 
-  const [name, setName] = useState('');
-  const [city, setCity] = useState('Hargeysa');
-  const [alertEmail, setAlertEmail] = useState('');
-  const [ownerName, setOwnerName] = useState('');
-  const [ownerEmail, setOwnerEmail] = useState('');
+  // Admin AI pharmacy registration (draft + human confirmation, password entered only in the confirmation card)
+  const [regDraft, setRegDraft] = useState(EMPTY_PHARMACY_DRAFT);
+  const [regMessages, setRegMessages] = useState([{ role: 'assistant', text: SO.admin.aiIntake.greeting }]);
+  const [regInput, setRegInput] = useState('');
+  const [regBusy, setRegBusy] = useState(false);
   const [ownerPassword, setOwnerPassword] = useState('');
+  const [creatingPharmacy, setCreatingPharmacy] = useState(false);
+  const regScrollRef = useRef(null);
+
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
+  const regMissing = computePharmacyMissing(regDraft);
+  const regInvalid = computePharmacyInvalid(regDraft);
+  const regReady = regMissing.length === 0 && regInvalid.length === 0;
+  const regHasAny = Object.values(EMPTY_PHARMACY_DRAFT).some(key => String(regDraft[key] || '').trim() !== '');
 
   const load = useCallback(async () => {
     try {
@@ -53,29 +85,93 @@ export default function AdminPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  async function createPharmacy(e) {
-    e.preventDefault();
+  useEffect(() => {
+    const el = regScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [regMessages, regBusy]);
+
+  function resetRegistrationChat() {
+    setRegDraft(EMPTY_PHARMACY_DRAFT);
+    setRegMessages([{ role: 'assistant', text: SO.admin.aiIntake.greeting }]);
+    setRegInput('');
+    setOwnerPassword('');
+  }
+
+  async function sendRegistrationMessage(rawText) {
+    const text = String(rawText ?? regInput).trim();
+    if (!text || regBusy) return;
     setMsg('');
     setError('');
+    const history = regMessages.slice(-8).map(m => ({ role: m.role, text: m.text }));
+    setRegMessages(prev => [...prev, { role: 'user', text }]);
+    setRegInput('');
+    setRegBusy(true);
+    try {
+      const res = await apiRequest('/admin/pharmacy-intake', {
+        method: 'POST',
+        body: { message: text, history, draft: regDraft },
+      });
+      setRegDraft({ ...EMPTY_PHARMACY_DRAFT, ...(res.draft || {}) });
+      setRegMessages(prev => [...prev, { role: 'assistant', text: res.reply || '' }]);
+    } catch (err) {
+      let reply = SO.admin.aiIntake.failed;
+      if (err.code === 'NOT_CONFIGURED' || err.status === 503) reply = SO.admin.aiIntake.notConfigured;
+      else if (err.code === 'RATE_LIMITED' || err.status === 429) reply = SO.admin.aiIntake.rateLimited;
+      setRegMessages(prev => [...prev, { role: 'assistant', text: reply, isError: true }]);
+    } finally {
+      setRegBusy(false);
+    }
+  }
+
+  function handleRegistrationSubmit(e) {
+    e.preventDefault();
+    if (!regInput.trim()) {
+      setError(SO.admin.aiIntake.empty);
+      return;
+    }
+    sendRegistrationMessage();
+  }
+
+  function handleRegistrationKeyDown(e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (regInput.trim()) sendRegistrationMessage();
+    }
+  }
+
+  async function createPharmacyFromDraft() {
+    setMsg('');
+    setError('');
+    if (!regReady) {
+      setError(SO.admin.aiIntake.notReady);
+      return;
+    }
+    if (ownerPassword.length < 8) {
+      setError(SO.admin.aiIntake.passwordRequired);
+      return;
+    }
+    setCreatingPharmacy(true);
     try {
       await apiRequest('/admin/pharmacies', {
         method: 'POST',
         body: {
-          name,
-          city,
-          alertEmail,
-          owner: { name: ownerName, email: ownerEmail, password: ownerPassword },
+          name: String(regDraft.name || '').trim(),
+          city: String(regDraft.city || '').trim(),
+          alertEmail: String(regDraft.alertEmail || '').trim(),
+          owner: {
+            name: String(regDraft.ownerName || '').trim(),
+            email: String(regDraft.ownerEmail || '').trim(),
+            password: ownerPassword,
+          },
         },
       });
-      setName('');
-      setAlertEmail('');
-      setOwnerName('');
-      setOwnerEmail('');
-      setOwnerPassword('');
+      resetRegistrationChat();
       setMsg(SO.admin.pharmacyCreated);
       await load();
     } catch (err) {
       setError(err.message || SO.genericError);
+    } finally {
+      setCreatingPharmacy(false);
     }
   }
 
@@ -230,38 +326,172 @@ export default function AdminPage() {
 
       {tab === 'pharmacies' && (
         <div className="space-y-4">
-          <form onSubmit={createPharmacy} autoComplete="off" className="bg-card rounded-2xl p-4 border border-slate-200 space-y-3">
-            <h3 className="font-bold text-sm">{SO.admin.createPharmacy}</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="block text-xs font-semibold text-muted">
-                <span className="mb-1 block">{SO.admin.pharmacyName}</span>
-                <input required name="pharmacyName" autoComplete="off" placeholder={SO.admin.pharmacyName} value={name} onChange={e => setName(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </label>
-              <label className="block text-xs font-semibold text-muted">
-                <span className="mb-1 block">{SO.admin.city}</span>
-                <input name="city" autoComplete="off" placeholder={SO.admin.city} value={city} onChange={e => setCity(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </label>
-              <label className="block text-xs font-semibold text-muted">
-                <span className="mb-1 block">{SO.admin.alertEmail}</span>
-                <input type="email" name="alertEmail" autoComplete="off" placeholder={SO.admin.alertEmail} value={alertEmail} onChange={e => setAlertEmail(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </label>
-              <label className="block text-xs font-semibold text-muted">
-                <span className="mb-1 block">{SO.admin.ownerName}</span>
-                <input required name="ownerName" autoComplete="off" placeholder={SO.admin.ownerName} value={ownerName} onChange={e => setOwnerName(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </label>
-              <label className="block text-xs font-semibold text-muted">
-                <span className="mb-1 block">{SO.admin.ownerEmail}</span>
-                <input required type="email" name="ownerEmail" autoComplete="new-password" placeholder={SO.admin.ownerEmail} value={ownerEmail} onChange={e => setOwnerEmail(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </label>
-              <label className="block text-xs font-semibold text-muted">
-                <span className="mb-1 block">{SO.admin.ownerPassword}</span>
-                <input required type="password" name="ownerPassword" autoComplete="new-password" minLength={8} placeholder={SO.admin.ownerPassword} value={ownerPassword} onChange={e => setOwnerPassword(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </label>
+          {/* Admin AI registration chat: AI collects details; admin enters password and confirms. */}
+          <section className="bg-card rounded-2xl p-4 border-2 border-ai/50 space-y-3">
+            <div>
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-ai" aria-hidden="true" />
+                <span>{SO.admin.aiIntake.title}</span>
+              </h3>
+              <p className="text-xs text-muted mt-1">{SO.admin.aiIntake.subtitle}</p>
             </div>
-            <button type="submit" className="rounded-xl bg-primary text-white font-bold px-5 py-2.5 text-sm">
-              {SO.admin.createPharmacy}
-            </button>
-          </form>
+
+            <div
+              ref={regScrollRef}
+              aria-live="polite"
+              className="max-h-72 overflow-y-auto space-y-2 rounded-xl bg-slate-50 border border-slate-200 p-3"
+            >
+              {regMessages.map((m, idx) => (
+                <div key={idx} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <div
+                    className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
+                      m.role === 'user'
+                        ? 'bg-primary text-white rounded-br-sm'
+                        : m.isError
+                          ? 'bg-red-50 border border-red-200 text-red-900 rounded-bl-sm'
+                          : 'bg-white border border-slate-200 text-ink rounded-bl-sm'
+                    }`}
+                  >
+                    {m.text}
+                  </div>
+                </div>
+              ))}
+              {regBusy && (
+                <div className="flex justify-start">
+                  <div className="max-w-[88%] rounded-2xl px-3 py-2 text-sm bg-white border border-slate-200 text-muted rounded-bl-sm">
+                    {SO.admin.aiIntake.sending}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={regBusy}
+                onClick={() => sendRegistrationMessage(SO.admin.aiIntake.quickPrompt)}
+                className="rounded-full border border-ai/40 bg-ai/5 px-3 py-1.5 text-xs font-semibold text-ai disabled:opacity-50"
+              >
+                {SO.admin.aiIntake.quickPrompt}
+              </button>
+              <button
+                type="button"
+                disabled={regBusy}
+                onClick={() => sendRegistrationMessage(SO.admin.aiIntake.quickSchema)}
+                className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+              >
+                {SO.admin.aiIntake.quickSchema}
+              </button>
+            </div>
+
+            <form onSubmit={handleRegistrationSubmit} autoComplete="off" className="space-y-2">
+              <label htmlFor="admin-ai-chat" className="sr-only">{SO.admin.aiIntake.placeholder}</label>
+              <textarea
+                id="admin-ai-chat"
+                rows={2}
+                disabled={regBusy}
+                value={regInput}
+                onChange={e => setRegInput(e.target.value)}
+                onKeyDown={handleRegistrationKeyDown}
+                placeholder={SO.admin.aiIntake.placeholder}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+              />
+              <button
+                type="submit"
+                disabled={regBusy}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-ai hover:bg-ai-hover text-white font-bold py-2.5 text-sm disabled:opacity-50"
+              >
+                <Send className="h-4 w-4" aria-hidden="true" />
+                <span>{regBusy ? SO.admin.aiIntake.sending : SO.admin.aiIntake.send}</span>
+              </button>
+            </form>
+          </section>
+
+          <section className="bg-card rounded-2xl p-4 border border-slate-200 space-y-3">
+            <div>
+              <h3 className="font-bold text-sm">{SO.admin.aiIntake.draftTitle}</h3>
+              <p className="text-xs text-muted mt-1">{SO.admin.aiIntake.draftHint}</p>
+            </div>
+
+            {regMissing.length > 0 && (
+              <div className="rounded-lg bg-amber-100 border border-amber-300 text-amber-950 px-3 py-2.5 text-xs flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <strong>{SO.admin.aiIntake.missing}:</strong>{' '}
+                  {regMissing.map(f => SO.admin.aiIntake.missingLabels[f] || f).join(', ')}.
+                </div>
+              </div>
+            )}
+            {regInvalid.length > 0 && (
+              <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 px-3 py-2.5 text-xs">
+                <strong>{SO.admin.aiIntake.invalid}:</strong>{' '}
+                {regInvalid.map(f => SO.admin.aiIntake.missingLabels[f] || f).join(', ')}.
+              </div>
+            )}
+
+            {!regHasAny ? (
+              <p className="text-sm text-muted">{SO.admin.aiIntake.draftEmpty}</p>
+            ) : (
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                <div>
+                  <dt className="text-muted">{SO.admin.aiIntake.fieldLabels.name}</dt>
+                  <dd className="font-bold break-words">{regDraft.name || '—'}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">{SO.admin.aiIntake.fieldLabels.city}</dt>
+                  <dd className="font-bold">{regDraft.city || '—'}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">{SO.admin.aiIntake.fieldLabels.ownerName}</dt>
+                  <dd className="font-bold break-words">{regDraft.ownerName || '—'}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted">{SO.admin.aiIntake.fieldLabels.ownerEmail}</dt>
+                  <dd className="font-bold break-all">{regDraft.ownerEmail || '—'}</dd>
+                </div>
+                <div className="sm:col-span-2">
+                  <dt className="text-muted">{SO.admin.aiIntake.fieldLabels.alertEmail}</dt>
+                  <dd className="font-bold break-all">{regDraft.alertEmail || '—'}</dd>
+                </div>
+              </dl>
+            )}
+
+            <div>
+              <label htmlFor="admin-owner-password" className="block text-xs font-semibold text-muted mb-1">
+                {SO.admin.aiIntake.passwordLabel}
+              </label>
+              <input
+                id="admin-owner-password"
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                value={ownerPassword}
+                onChange={e => setOwnerPassword(e.target.value)}
+                placeholder={SO.admin.aiIntake.passwordLabel}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <p className="text-xs text-muted mt-1">{SO.admin.aiIntake.passwordHint}</p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={creatingPharmacy || regBusy || !regReady}
+                onClick={createPharmacyFromDraft}
+                className="rounded-xl bg-primary hover:bg-primary-hover text-white font-bold px-5 py-2.5 text-sm disabled:opacity-50"
+              >
+                {creatingPharmacy ? SO.admin.aiIntake.creating : SO.admin.aiIntake.confirm}
+              </button>
+              <button
+                type="button"
+                disabled={creatingPharmacy || regBusy}
+                onClick={resetRegistrationChat}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
+              >
+                {SO.admin.aiIntake.discard}
+              </button>
+            </div>
+          </section>
 
           <div className="space-y-2.5">
             {pharmacies.map(p => (

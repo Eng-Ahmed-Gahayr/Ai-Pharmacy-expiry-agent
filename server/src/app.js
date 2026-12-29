@@ -35,7 +35,19 @@ const {
 const { errorHandler } = require('./errors');
 const { runExpiryJob, checkJobWarning } = require('./jobs');
 const { checkBackupWarning } = require('./backupUtils');
-const { generateSomaliSummary, scanMedicineImage, scanInvoiceImage, extractMedicineText, explainDailyPriorities, runAgentChatTurn, sanitizeDataText } = require('./gemini');
+const {
+  generateSomaliSummary,
+  scanMedicineImage,
+  scanInvoiceImage,
+  extractMedicineText,
+  normalizeIntakeBatch,
+  normalizePharmacyIntakeFields,
+  converseMedicineIntake,
+  conversePharmacyIntake,
+  explainDailyPriorities,
+  runAgentChatTurn,
+  sanitizeDataText,
+} = require('./gemini');
 const { buildTemplateWorkbook, parseExcelForPreview, batchKey } = require('./excel');
 const { parseBarcodeScan } = require('./barcode');
 const {
@@ -113,6 +125,166 @@ async function addBarcodeCatalogueEntryIfMissing({ barcode, name, strength, form
     // Concurrent confirmations can race on the unique barcode index; the winner stays authoritative.
     if (err?.code !== 11000) throw err;
   }
+}
+
+const MEDICINE_INTAKE_LABELS = {
+  medicineName: 'medicine name',
+  strength: 'strength',
+  category: 'medicine form',
+  batchNo: 'batch number',
+  quantity: 'quantity',
+  expiryDate: 'expiry date',
+};
+
+const PHARMACY_INTAKE_LABELS = {
+  name: 'pharmacy name',
+  city: 'city',
+  alertEmail: 'alert email',
+  ownerName: 'owner name',
+  ownerEmail: 'owner email',
+};
+
+function isSchemaRequest(message) {
+  const text = String(message || '').toLowerCase();
+  return /\bschema\b/.test(text)
+    || /\b(what(?:'s| is) (?:left|missing|still missing)|what do (?:you|i) (?:still )?need|what (?:fields?|details?) (?:are |is )?(?:still )?(?:missing|left|needed)|which (?:fields?|details?) (?:are |is )?(?:still )?(?:missing|left|needed)|remaining fields?|show (?:me )?(?:the )?(?:draft|missing|schema)|missing fields?|list (?:the )?fields)\b/.test(text)
+    || /maxaa (?:ii|ka) hadhay|waxa iiga hadhay|maxaan u baahanahay/.test(text);
+}
+
+function buildMedicineIntakeState(rawDraft) {
+  const checked = validateRegisterInput(normalizeIntakeBatch(rawDraft || {}));
+  const strengthConflict = checked.strengthConflict?.conflict ? checked.strengthConflict : null;
+  const draft = {
+    medicineName: checked.draft.medicineName,
+    strength: strengthConflict ? '' : checked.draft.strength,
+    category: checked.draft.category,
+    batchNo: checked.draft.batchNo,
+    quantity: checked.draft.quantity === null ? '' : String(checked.draft.quantity),
+    expiryDate: checked.draft.expiryDate,
+    resolvedExpiryDate: checked.draft.resolvedExpiryDate,
+    supplier: checked.draft.supplier,
+    purchasePrice: checked.draft.purchasePrice === null ? '' : String(checked.draft.purchasePrice),
+  };
+  const missingFields = checked.missingFields.filter(f => f !== 'strength');
+  return {
+    draft,
+    missingFields,
+    strengthConflict,
+    readyToConfirm: missingFields.length === 0 && !strengthConflict,
+  };
+}
+
+function mergeMedicineIntakeDraft(current, extracted) {
+  const base = normalizeIntakeBatch(current || {});
+  const fresh = normalizeIntakeBatch(extracted || {});
+  const merged = { ...base };
+  for (const key of ['medicineName', 'strength', 'category', 'batchNo', 'quantity', 'expiryDate', 'supplier', 'purchasePrice']) {
+    if (fresh[key]) merged[key] = fresh[key];
+  }
+  return merged;
+}
+
+function buildMedicineIntakeSchemaReply(state) {
+  const schema = {
+    medicineName: state.draft.medicineName || '',
+    strength: state.draft.strength || '',
+    category: state.draft.category || '',
+    batchNo: state.draft.batchNo || '',
+    quantity: state.draft.quantity || '',
+    expiryDate: state.draft.expiryDate || '',
+    resolvedExpiryDate: state.draft.resolvedExpiryDate || '',
+    supplier: state.draft.supplier || '',
+    purchasePrice: state.draft.purchasePrice || '',
+  };
+  const lines = [`Draft schema:\n${JSON.stringify(schema, null, 2)}`];
+  if (state.strengthConflict) lines.push(`Strength conflict: ${state.strengthConflict.message}`);
+  if (state.missingFields.length) {
+    lines.push(`Still needed: ${state.missingFields.map(f => MEDICINE_INTAKE_LABELS[f] || f).join(', ')}.`);
+  } else if (!state.strengthConflict) {
+    lines.push('All required fields are complete. Review the draft and select Confirm and save.');
+  }
+  return lines.join('\n');
+}
+
+function buildPharmacyIntakeState(rawDraft) {
+  const draft = normalizePharmacyIntakeFields(rawDraft || {});
+  const missingFields = [];
+  const invalidFields = [];
+  if (!draft.name) missingFields.push('name');
+  if (!draft.city) missingFields.push('city');
+  if (!draft.ownerName) missingFields.push('ownerName');
+  if (!draft.ownerEmail) missingFields.push('ownerEmail');
+  if (draft.ownerEmail && !isValidEmail(draft.ownerEmail)) invalidFields.push('ownerEmail');
+  if (draft.alertEmail && !isValidEmail(draft.alertEmail)) invalidFields.push('alertEmail');
+  return {
+    draft,
+    missingFields,
+    invalidFields,
+    readyToConfirm: missingFields.length === 0 && invalidFields.length === 0,
+  };
+}
+
+function mergePharmacyIntakeDraft(current, extracted) {
+  const base = normalizePharmacyIntakeFields(current || {});
+  const fresh = normalizePharmacyIntakeFields(extracted || {});
+  const merged = { ...base };
+  for (const key of ['name', 'city', 'alertEmail', 'ownerName', 'ownerEmail']) {
+    if (fresh[key]) merged[key] = fresh[key];
+  }
+  return merged;
+}
+
+function buildPharmacyIntakeSchemaReply(state) {
+  const schema = {
+    name: state.draft.name || '',
+    city: state.draft.city || '',
+    alertEmail: state.draft.alertEmail || '',
+    ownerName: state.draft.ownerName || '',
+    ownerEmail: state.draft.ownerEmail || '',
+    ownerPassword: '(entered separately in the confirmation card; never sent to AI)',
+  };
+  const lines = [`Pharmacy draft schema:\n${JSON.stringify(schema, null, 2)}`];
+  if (state.missingFields.length) {
+    lines.push(`Still needed: ${state.missingFields.map(f => PHARMACY_INTAKE_LABELS[f] || f).join(', ')}.`);
+  }
+  if (state.invalidFields.length) {
+    lines.push(`Check invalid: ${state.invalidFields.map(f => PHARMACY_INTAKE_LABELS[f] || f).join(', ')}.`);
+  }
+  if (state.readyToConfirm) {
+    lines.push('All required fields are complete. Enter the owner password in the confirmation card, then select Create pharmacy.');
+  }
+  return lines.join('\n');
+}
+
+function intakeStatusLine(state, labels, readyText) {
+  const parts = [];
+  if (state.missingFields?.length) {
+    parts.push(`Still needed: ${state.missingFields.map(f => labels[f] || f).join(', ')}.`);
+  }
+  if (state.invalidFields?.length) {
+    parts.push(`Check invalid: ${state.invalidFields.map(f => labels[f] || f).join(', ')}.`);
+  }
+  if (state.strengthConflict) {
+    parts.push(`Strength conflict: ${state.strengthConflict.message}`);
+  }
+  if (state.readyToConfirm && readyText) parts.push(readyText);
+  return parts.join(' ');
+}
+
+function respondIntakeLlmError(res, result) {
+  if (result.reason === 'not_configured') {
+    return res.status(503).json({ error: 'NOT_CONFIGURED', message: result.error });
+  }
+  if (result.reason === 'rate_limited') {
+    return res.status(429).json({ error: 'RATE_LIMITED', message: result.error });
+  }
+  if (result.reason === 'overloaded') {
+    return res.status(503).json({ error: 'OVERLOADED', message: result.error });
+  }
+  if (result.reason === 'timeout') {
+    return res.status(504).json({ error: 'TIMEOUT', message: result.error });
+  }
+  return res.status(502).json({ error: 'SCAN_FAILED', message: result.error || 'Could not read the description' });
 }
 
 function createApp() {
@@ -684,6 +856,77 @@ function createApp() {
       if (createdBranch) {
         await Pharmacy.deleteOne({ _id: createdBranch._id });
       }
+      return next(err);
+    }
+  });
+
+  // Admin AI registration intake — returns an editable draft only; NEVER creates a pharmacy and NEVER handles passwords.
+  app.post('/api/admin/pharmacy-intake', requireAuth, requireRole('admin'), async (req, res, next) => {
+    try {
+      const message = String(req.body?.message || '').trim();
+      if (!message) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Describe the pharmacy to register' });
+      }
+      if (message.length > 1000) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Message is too long (max 1000 characters)' });
+      }
+      const history = Array.isArray(req.body?.history) ? req.body.history : [];
+      const beforeState = buildPharmacyIntakeState(req.body?.draft || {});
+
+      if (/\b(password|passcode|secret)\b/i.test(message) || /\b(furaha|sirta)\b/i.test(message)) {
+        return res.json({
+          ok: true,
+          reply: 'Do not send passwords in chat. AI never receives or stores passwords. Enter the owner password in the confirmation card after the draft is ready.',
+          draft: beforeState.draft,
+          missingFields: beforeState.missingFields,
+          invalidFields: beforeState.invalidFields,
+          requiresConfirmation: true,
+          readyToConfirm: beforeState.readyToConfirm,
+          saved: false,
+        });
+      }
+
+      if (isSchemaRequest(message)) {
+        return res.json({
+          ok: true,
+          reply: buildPharmacyIntakeSchemaReply(beforeState),
+          draft: beforeState.draft,
+          missingFields: beforeState.missingFields,
+          invalidFields: beforeState.invalidFields,
+          requiresConfirmation: true,
+          readyToConfirm: beforeState.readyToConfirm,
+          saved: false,
+        });
+      }
+
+      const turn = await conversePharmacyIntake({
+        messages: history,
+        message,
+        draft: beforeState.draft,
+        missingFields: beforeState.missingFields,
+      });
+      if (!turn.ok) return respondIntakeLlmError(res, turn);
+
+      const merged = mergePharmacyIntakeDraft(beforeState.draft, turn.fields);
+      const state = buildPharmacyIntakeState(merged);
+      const status = intakeStatusLine(
+        state,
+        PHARMACY_INTAKE_LABELS,
+        'The pharmacy draft is complete. Enter the owner password in the confirmation card, then select Create pharmacy.'
+      );
+      const reply = [String(turn.reply || '').trim(), status].filter(Boolean).join(' ');
+      return res.json({
+        ok: true,
+        reply,
+        draft: state.draft,
+        missingFields: state.missingFields,
+        invalidFields: state.invalidFields,
+        requiresConfirmation: true,
+        readyToConfirm: state.readyToConfirm,
+        saved: false,
+        provider: turn.provider,
+      });
+    } catch (err) {
       return next(err);
     }
   });
@@ -2619,6 +2862,64 @@ function createApp() {
         strengthConflict: strengthConflict.conflict ? strengthConflict : null,
         draft,
         missingFields: checked.missingFields.filter(f => f !== 'strength'),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // A7 conversational Add intake — one chat turn; returns draft state only, NEVER writes to DB.
+  app.post('/api/agent/intake/chat', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
+    try {
+      const message = String(req.body?.message || '').trim();
+      if (!message) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Message is required' });
+      }
+      if (message.length > 1000) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Message is too long (max 1000 characters)' });
+      }
+      const history = Array.isArray(req.body?.history) ? req.body.history : [];
+      const beforeState = buildMedicineIntakeState(req.body?.draft || {});
+
+      if (isSchemaRequest(message)) {
+        return res.json({
+          ok: true,
+          reply: buildMedicineIntakeSchemaReply(beforeState),
+          draft: beforeState.draft,
+          missingFields: beforeState.missingFields,
+          strengthConflict: beforeState.strengthConflict,
+          requiresConfirmation: true,
+          readyToConfirm: beforeState.readyToConfirm,
+          saved: false,
+        });
+      }
+
+      const turn = await converseMedicineIntake({
+        messages: history,
+        message,
+        draft: beforeState.draft,
+        missingFields: beforeState.missingFields,
+      });
+      if (!turn.ok) return respondIntakeLlmError(res, turn);
+
+      const merged = mergeMedicineIntakeDraft(beforeState.draft, turn.fields);
+      const state = buildMedicineIntakeState(merged);
+      const status = intakeStatusLine(
+        state,
+        MEDICINE_INTAKE_LABELS,
+        'The draft is complete. Review it and select Confirm and save.'
+      );
+      const reply = [String(turn.reply || '').trim(), status].filter(Boolean).join(' ');
+      return res.json({
+        ok: true,
+        reply,
+        draft: state.draft,
+        missingFields: state.missingFields,
+        strengthConflict: state.strengthConflict,
+        requiresConfirmation: true,
+        readyToConfirm: state.readyToConfirm,
+        saved: false,
+        provider: turn.provider,
       });
     } catch (err) {
       return next(err);

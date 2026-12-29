@@ -1,10 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Save, CheckCircle2, FileSpreadsheet, Upload, Download, XCircle, Sparkles } from 'lucide-react';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  Save,
+  Send,
+  Sparkles,
+  Upload,
+  XCircle,
+} from 'lucide-react';
 import { apiRequest, downloadFile } from '../api';
 import { decodeBarcodeImage } from '../barcodeReader';
 import { SO } from '../so';
 
-const OTHER_CATEGORY = 'Other';
+const EMPTY_DRAFT = {
+  medicineName: '',
+  strength: '',
+  category: '',
+  batchNo: '',
+  quantity: '',
+  expiryDate: '',
+  supplier: '',
+  purchasePrice: '',
+};
 
 // Client-side preview only; authoritative calculation always runs on the server (server/expiry.js).
 function previewExpiry(text) {
@@ -18,16 +38,30 @@ function previewExpiry(text) {
   return `${m[1]}-${m[2]}-${String(d).padStart(2, '0')}`;
 }
 
+function computeMissingFields(draft) {
+  const missing = [];
+  if (!String(draft?.medicineName || '').trim()) missing.push('medicineName');
+  if (!String(draft?.category || '').trim()) missing.push('category');
+  if (!String(draft?.batchNo || '').trim()) missing.push('batchNo');
+  if (!/^\d+$/.test(String(draft?.quantity ?? '').trim())) missing.push('quantity');
+  if (!previewExpiry(draft?.expiryDate)) missing.push('expiryDate');
+  return missing;
+}
+
 export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
-  const [medicineName, setMedicineName] = useState('');
-  const [strength, setStrength] = useState('');
-  const [categorySelect, setCategorySelect] = useState(SO.addBatch.categories[0]);
-  const [customCategory, setCustomCategory] = useState('');
-  const [batchNo, setBatchNo] = useState('');
-  const [quantity, setQuantity] = useState('');
-  const [expiryDate, setExpiryDate] = useState('');
-  const [supplier, setSupplier] = useState('');
-  const [purchasePrice, setPurchasePrice] = useState('');
+  // AI-driven draft (single source of truth for the Add page)
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const [strengthConflict, setStrengthConflict] = useState(null);
+  const [chatMessages, setChatMessages] = useState([{ role: 'assistant', text: SO.addBatch.intake.greeting }]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const chatScrollRef = useRef(null);
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  // Optional barcode/photo/invoice/Excel intake
   const [barcode, setBarcode] = useState('');
   const [barcodeSource, setBarcodeSource] = useState('');
   const [barcodeScanOpen, setBarcodeScanOpen] = useState(false);
@@ -42,15 +76,6 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
 
   const [scanning, setScanning] = useState(false);
   const [scanMsg, setScanMsg] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-
-  // A7 AI-driven Add intake: the assistant fills an editable draft; saving still needs confirm.
-  const [intakeText, setIntakeText] = useState('');
-  const [intakeBusy, setIntakeBusy] = useState(false);
-  const [intakeMsg, setIntakeMsg] = useState('');
-  const [intakeErr, setIntakeErr] = useState('');
 
   // Excel import state (B8)
   const [excelBusy, setExcelBusy] = useState(false);
@@ -58,16 +83,21 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
   const [excelMsg, setExcelMsg] = useState('');
   const [excelErr, setExcelErr] = useState('');
 
-  // Invoice photo import state (Item 6)
+  // Invoice photo import state (S2)
   const [invBusy, setInvBusy] = useState(false);
   const [invPreview, setInvPreview] = useState(null);
   const [invRows, setInvRows] = useState([]);
   const [invMsg, setInvMsg] = useState('');
   const [invErr, setInvErr] = useState('');
 
-  const resolvedPreview = previewExpiry(expiryDate);
-  const isCustomCategory = categorySelect === OTHER_CATEGORY;
-  const finalCategory = isCustomCategory ? customCategory.trim() : categorySelect;
+  const missingFields = computeMissingFields(draft);
+  const resolvedPreview = draft.resolvedExpiryDate || previewExpiry(draft.expiryDate);
+  const draftHasAny = Object.values(EMPTY_DRAFT).some(key => String(draft[key] || '').trim() !== '');
+
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chatMessages, chatBusy]);
 
   useEffect(() => {
     if (!barcodeScanOpen) return undefined;
@@ -128,6 +158,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
     setBarcodeMsg('');
     setBarcodeSource('');
     setError('');
+    setStrengthConflict(null);
     try {
       const result = await apiRequest('/medicines/barcode-lookup', {
         method: 'POST',
@@ -136,28 +167,18 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       setBarcode(result.barcode);
       setBarcodeSource(result.source || 'unknown');
       setManualBarcode(result.barcode);
-      setBatchNo(result.batchNo || '');
-      setExpiryDate(result.expiryDate || '');
-      setQuantity('');
-      setSupplier('');
-      setPurchasePrice('');
-
+      const nextDraft = {
+        ...EMPTY_DRAFT,
+        medicineName: result.medicine?.name || '',
+        strength: result.medicine?.strength || '',
+        category: result.medicine?.category || '',
+        batchNo: result.batchNo || '',
+        expiryDate: result.expiryDate || '',
+      };
+      setDraft(nextDraft);
       if (result.medicine) {
-        setMedicineName(result.medicine.name);
-        setStrength(result.medicine.strength || '');
-        if (SO.addBatch.categories.includes(result.medicine.category)) {
-          setCategorySelect(result.medicine.category);
-          setCustomCategory('');
-        } else {
-          setCategorySelect(OTHER_CATEGORY);
-          setCustomCategory(result.medicine.category);
-        }
         setBarcodeMsg(result.source === 'catalogue' ? SO.addBatch.barcode.catalogueFound : SO.addBatch.barcode.found);
       } else {
-        setMedicineName('');
-        setStrength('');
-        setCategorySelect('');
-        setCustomCategory('');
         setBarcodeMsg(SO.addBatch.barcode.unknown);
       }
     } catch (err) {
@@ -210,29 +231,24 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
     if (!file) return;
     setScanMsg('');
     setError('');
+    setStrengthConflict(null);
     setScanning(true);
     try {
       const form = new FormData();
       form.append('image', file);
       const res = await apiRequest('/scan', { method: 'POST', body: form, isFormData: true });
       const d = res.draft || {};
-      if (d.medicineName) setMedicineName(d.medicineName);
+      setDraft(prev => ({
+        ...prev,
+        ...(d.medicineName ? { medicineName: d.medicineName } : {}),
+        ...(res.strengthConflict?.conflict ? { strength: '' } : (d.strength ? { strength: d.strength } : {})),
+        ...(d.category ? { category: d.category } : {}),
+        ...(d.batchNo ? { batchNo: d.batchNo } : {}),
+        ...(d.expiryDate ? { expiryDate: d.expiryDate } : {}),
+        ...(d.supplier ? { supplier: d.supplier } : {}),
+      }));
       if (res.strengthConflict?.conflict) {
-        setStrength('');
-      } else if (d.strength) {
-        setStrength(d.strength);
-      }
-      if (d.batchNo) setBatchNo(d.batchNo);
-      if (d.expiryDate) setExpiryDate(d.expiryDate);
-      if (d.supplier) setSupplier(d.supplier);
-      if (d.category) {
-        if (SO.addBatch.categories.includes(d.category)) setCategorySelect(d.category);
-        else {
-          setCategorySelect(OTHER_CATEGORY);
-          setCustomCategory(d.category);
-        }
-      }
-      if (res.strengthConflict?.conflict) {
+        setStrengthConflict(res.strengthConflict);
         setError(res.strengthConflict.message);
       }
       setScanMsg(SO.addBatch.scanNotice);
@@ -244,109 +260,91 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
     }
   }
 
-  function applyIntakeDraft(draft) {
-    const d = draft || {};
-    setMedicineName(d.medicineName || '');
-    setStrength(d.strength || '');
-    if (d.category) {
-      if (SO.addBatch.categories.includes(d.category)) {
-        setCategorySelect(d.category);
-        setCustomCategory('');
-      } else {
-        setCategorySelect(OTHER_CATEGORY);
-        setCustomCategory(d.category);
-      }
-    } else {
-      setCategorySelect('');
-      setCustomCategory('');
-    }
-    setBatchNo(d.batchNo || '');
-    setQuantity(d.quantity || '');
-    setExpiryDate(d.expiryDate || '');
-    setSupplier(d.supplier || '');
-    setPurchasePrice(d.purchasePrice || '');
+  async function sendChatMessage(rawText) {
+    const text = String(rawText ?? chatInput).trim();
+    if (!text || disabled || chatBusy) return;
     setError('');
     setSuccess('');
-    setScanMsg('');
-  }
-
-  async function handleIntake(e) {
-    e.preventDefault();
-    if (disabled || intakeBusy) return;
-    setIntakeErr('');
-    setIntakeMsg('');
-    const text = intakeText.trim();
-    if (!text) {
-      setIntakeErr(SO.addBatch.intake.empty);
-      return;
-    }
-    setIntakeBusy(true);
+    const history = chatMessages.slice(-8).map(m => ({ role: m.role, text: m.text }));
+    setChatMessages(prev => [...prev, { role: 'user', text }]);
+    setChatInput('');
+    setChatBusy(true);
     try {
-      const res = await apiRequest('/agent/intake', {
+      const res = await apiRequest('/agent/intake/chat', {
         method: 'POST',
-        body: { text },
+        body: { message: text, history, draft },
       });
-      applyIntakeDraft(res.draft);
-      if (res.strengthConflict?.conflict) {
-        setError(res.strengthConflict.message);
-      }
-      const missing = (res.missingFields || []).map(f => SO.addBatch.intake.missingLabels[f] || f);
-      setIntakeMsg(
-        missing.length
-          ? `${SO.addBatch.intake.notice} ${SO.addBatch.intake.missing}: ${missing.join(', ')}.`
-          : SO.addBatch.intake.notice
-      );
+      setDraft({ ...EMPTY_DRAFT, ...(res.draft || {}) });
+      setStrengthConflict(res.strengthConflict || null);
+      setBarcodeSource('');
+      setBarcode('');
+      setChatMessages(prev => [...prev, { role: 'assistant', text: res.reply || '' }]);
     } catch (err) {
-      if (err.code === 'NOT_CONFIGURED' || err.status === 503) setIntakeErr(SO.addBatch.intake.notConfigured);
-      else if (err.code === 'RATE_LIMITED' || err.status === 429) setIntakeErr(SO.addBatch.intake.rateLimited);
-      else setIntakeErr(SO.addBatch.intake.failed);
+      let reply = SO.addBatch.intake.failed;
+      if (err.code === 'NOT_CONFIGURED' || err.status === 503) reply = SO.addBatch.intake.notConfigured;
+      else if (err.code === 'RATE_LIMITED' || err.status === 429) reply = SO.addBatch.intake.rateLimited;
+      setChatMessages(prev => [...prev, { role: 'assistant', text: reply, isError: true }]);
     } finally {
-      setIntakeBusy(false);
+      setChatBusy(false);
     }
   }
 
-  async function handleSubmit(e) {
+  function handleChatSubmit(e) {
     e.preventDefault();
-    setError('');
-    setSuccess('');
-
-    if (!resolvedPreview) {
-      setError(SO.addBatch.invalidExpiry);
+    if (!chatInput.trim()) {
+      setError(SO.addBatch.intake.empty);
       return;
     }
+    sendChatMessage();
+  }
 
+  function handleChatKeyDown(e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (chatInput.trim()) sendChatMessage();
+    }
+  }
+
+  function resetConversation() {
+    setDraft(EMPTY_DRAFT);
+    setStrengthConflict(null);
+    setChatMessages([{ role: 'assistant', text: SO.addBatch.intake.greeting }]);
+    setChatInput('');
+    setBarcode('');
+    setBarcodeSource('');
+    setBarcodeMsg('');
+    setBarcodeErr('');
+    setScanMsg('');
+    setError('');
+  }
+
+  async function handleConfirmDraft() {
+    setError('');
+    setSuccess('');
+    if (disabled || saving) return;
+    if (missingFields.length > 0 || strengthConflict) {
+      setError(SO.addBatch.intake.notReady);
+      return;
+    }
     setSaving(true);
     try {
       await apiRequest('/batches', {
         method: 'POST',
         body: {
-          medicineName: medicineName.trim(),
-          strength: strength.trim(),
-          category: finalCategory,
+          medicineName: String(draft.medicineName || '').trim(),
+          strength: String(draft.strength || '').trim(),
+          category: String(draft.category || '').trim(),
           barcode: barcode || undefined,
-          batchNo: batchNo.trim().toUpperCase(),
-          quantity: Number(quantity),
-          expiryDate: expiryDate.trim(),
-          supplier: supplier.trim(),
-          purchasePrice: purchasePrice === '' ? undefined : Number(purchasePrice),
+          batchNo: String(draft.batchNo || '').trim().toUpperCase(),
+          quantity: Number(draft.quantity),
+          expiryDate: String(draft.expiryDate || '').trim(),
+          supplier: String(draft.supplier || '').trim(),
+          purchasePrice: draft.purchasePrice === '' ? undefined : Number(draft.purchasePrice),
           confirm: barcode ? true : undefined,
         },
       });
       setSuccess(SO.addBatch.saved);
-      setMedicineName('');
-      setStrength('');
-      setBatchNo('');
-      setQuantity('');
-      setExpiryDate('');
-      setSupplier('');
-      setPurchasePrice('');
-      setBarcode('');
-      setBarcodeSource('');
-      setBarcodeMsg('');
-      setScanMsg('');
-      setIntakeText('');
-      setIntakeMsg('');
-      setIntakeErr('');
+      resetConversation();
       if (onSaved) onSaved();
     } catch (err) {
       if (err.code === 'BARCODE_CONFLICT') setError(SO.addBatch.barcode.conflict);
@@ -548,8 +546,8 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
         <p className="text-sm text-muted">{SO.addBatch.subtitle}</p>
       </div>
 
-      {/* A7: AI-first Add intake. Fills the editable draft below; never saves automatically. */}
-      <div className="bg-card rounded-2xl p-4 shadow-sm border-2 border-ai/50 space-y-2">
+      {/* A7: AI conversational Add — the assistant asks for details and prepares the draft. */}
+      <section className="bg-card rounded-2xl p-4 shadow-sm border-2 border-ai/50 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-bold text-base flex items-center gap-2">
             <Sparkles className="h-5 w-5 text-ai" aria-hidden="true" />
@@ -560,132 +558,88 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           )}
         </div>
         <p className="text-xs text-muted">{SO.addBatch.intake.subtitle}</p>
-        <form onSubmit={handleIntake} className="space-y-2">
-          <label htmlFor="ai-intake-text" className="sr-only">{SO.addBatch.intake.title}</label>
+
+        <div
+          ref={chatScrollRef}
+          aria-live="polite"
+          className="max-h-80 overflow-y-auto space-y-2 rounded-xl bg-slate-50 border border-slate-200 p-3"
+        >
+          {chatMessages.map((m, idx) => (
+            <div key={idx} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div
+                className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
+                  m.role === 'user'
+                    ? 'bg-primary text-white rounded-br-sm'
+                    : m.isError
+                      ? 'bg-red-50 border border-red-200 text-red-900 rounded-bl-sm'
+                      : 'bg-white border border-slate-200 text-ink rounded-bl-sm'
+                }`}
+              >
+                {m.text}
+              </div>
+            </div>
+          ))}
+          {chatBusy && (
+            <div className="flex justify-start">
+              <div className="max-w-[88%] rounded-2xl px-3 py-2 text-sm bg-white border border-slate-200 text-muted rounded-bl-sm">
+                {SO.addBatch.intake.sending}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={disabled || chatBusy}
+            onClick={() => sendChatMessage(SO.addBatch.intake.quickPrompt)}
+            className="rounded-full border border-ai/40 bg-ai/5 px-3 py-1.5 text-xs font-semibold text-ai disabled:opacity-50"
+          >
+            {SO.addBatch.intake.quickPrompt}
+          </button>
+          <button
+            type="button"
+            disabled={disabled || chatBusy}
+            onClick={() => sendChatMessage(SO.addBatch.intake.quickSchema)}
+            className="rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+          >
+            {SO.addBatch.intake.quickSchema}
+          </button>
+        </div>
+
+        <form onSubmit={handleChatSubmit} className="space-y-2">
+          <label htmlFor="ai-intake-chat" className="sr-only">{SO.addBatch.intake.placeholder}</label>
           <textarea
-            id="ai-intake-text"
-            rows={3}
-            disabled={disabled || intakeBusy}
-            value={intakeText}
-            onChange={e => setIntakeText(e.target.value)}
+            id="ai-intake-chat"
+            rows={2}
+            disabled={disabled || chatBusy}
+            value={chatInput}
+            onChange={e => setChatInput(e.target.value)}
+            onKeyDown={handleChatKeyDown}
             placeholder={SO.addBatch.intake.placeholder}
             className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
           />
           <button
             type="submit"
-            disabled={disabled || intakeBusy}
+            disabled={disabled || chatBusy}
             className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-ai hover:bg-ai-hover text-white font-bold py-3 disabled:opacity-50"
           >
-            <Sparkles className="h-5 w-5" aria-hidden="true" />
-            <span>{intakeBusy ? SO.addBatch.intake.busy : SO.addBatch.intake.button}</span>
+            <Send className="h-5 w-5" aria-hidden="true" />
+            <span>{chatBusy ? SO.addBatch.intake.sending : SO.addBatch.intake.send}</span>
           </button>
         </form>
-        {intakeErr && <p role="alert" className="text-xs font-medium text-red-300">{intakeErr}</p>}
-        {intakeMsg && <p role="status" className="text-xs font-medium text-emerald-300">{intakeMsg}</p>}
-      </div>
+      </section>
 
-      {/* Optional photo scan (S1): never saves automatically */}
-      <div className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-semibold">{SO.addBatch.scanTitle}</span>
-          {!geminiConfigured && (
-            <span className="text-xs font-semibold text-muted">{SO.notConfigured}</span>
-          )}
-        </div>
-        <label className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 text-primary font-semibold py-3 cursor-pointer ${disabled ? 'opacity-50 pointer-events-none' : 'hover:bg-primary/5'}`}>
-          <Camera className="h-5 w-5" aria-hidden="true" />
-          <span>{scanning ? SO.addBatch.scanning : SO.addBatch.scanButton}</span>
-          <input
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            capture="environment"
-            className="sr-only"
-            disabled={disabled || scanning}
-            onChange={handleScanFile}
-          />
-        </label>
-        {scanMsg && <p className="text-xs text-muted">{scanMsg}</p>}
-      </div>
-
-      <div className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
+      {/* Read-only draft preview + human confirmation */}
+      <section className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
         <div>
-          <h3 className="font-bold text-base">{SO.addBatch.barcode.title}</h3>
-          <p className="text-xs text-muted mt-0.5">{SO.addBatch.barcode.subtitle}</p>
+          <h3 className="font-bold text-base flex items-center gap-2">
+            <CheckCircle2 className="h-5 w-5 text-primary" aria-hidden="true" />
+            <span>{SO.addBatch.intake.draftTitle}</span>
+          </h3>
+          <p className="text-xs text-muted mt-0.5">{SO.addBatch.intake.draftHint}</p>
         </div>
-        <button
-          type="button"
-          disabled={disabled || barcodeBusy || barcodeScanOpen}
-          onClick={() => {
-            setBarcodeErr('');
-            setBarcodeMsg('');
-            setBarcodeScanOpen(true);
-          }}
-          className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 text-primary font-semibold py-3 disabled:opacity-50"
-        >
-          <Camera className="h-5 w-5" aria-hidden="true" />
-          <span>{barcodeBusy ? SO.addBatch.barcode.lookupBusy : SO.addBatch.barcode.button}</span>
-        </button>
-        <label className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white font-semibold py-3 cursor-pointer ${disabled || barcodeBusy || barcodeImageBusy ? 'opacity-50 pointer-events-none' : 'hover:bg-slate-50'}`}>
-          <Upload className="h-5 w-5" aria-hidden="true" />
-          <span>{barcodeImageBusy ? SO.addBatch.barcode.imageScanning : SO.addBatch.barcode.imageButton}</span>
-          <input
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            className="sr-only"
-            disabled={disabled || barcodeBusy || barcodeImageBusy}
-            onChange={handleBarcodeImage}
-          />
-        </label>
-        <div className="space-y-1.5">
-          <label htmlFor="manual-barcode" className="block text-sm font-semibold">{SO.addBatch.barcode.manualLabel}</label>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              id="manual-barcode"
-              type="text"
-              inputMode="text"
-              maxLength={128}
-              disabled={disabled || barcodeBusy || barcodeImageBusy}
-              value={manualBarcode}
-              onChange={event => setManualBarcode(event.target.value)}
-              placeholder={SO.addBatch.barcode.manualPlaceholder}
-              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-base"
-            />
-            <button
-              type="button"
-              disabled={disabled || barcodeBusy || barcodeImageBusy}
-              onClick={handleManualBarcodeLookup}
-              className="rounded-xl bg-primary px-4 py-2.5 font-semibold text-white disabled:opacity-50"
-            >
-              {SO.addBatch.barcode.manualLookup}
-            </button>
-          </div>
-        </div>
-        {barcode && (
-          <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-sm">
-            <span className="font-semibold">{SO.addBatch.barcode.scanned}: </span>
-            <code className="break-all">{barcode}</code>
-          </div>
-        )}
-        {barcodeMsg && <p role="status" className="text-xs text-muted">{barcodeMsg}</p>}
-        {barcodeErr && <p role="alert" className="text-xs text-red-700">{barcodeErr}</p>}
-        {barcodeScanOpen && (
-          <div className="fixed inset-0 z-50 bg-slate-950/80 p-4 flex items-center justify-center" role="dialog" aria-modal="true" aria-label={SO.addBatch.barcode.title}>
-            <div className="w-full max-w-lg rounded-2xl bg-card p-4 space-y-3">
-              <p className="font-semibold">{SO.addBatch.barcode.cameraHint}</p>
-              <video ref={videoRef} autoPlay muted playsInline className="w-full max-h-[60vh] rounded-xl bg-black object-contain" />
-              <button
-                type="button"
-                onClick={stopBarcodeScan}
-                className="w-full rounded-xl border border-slate-300 bg-white py-3 font-semibold"
-              >
-                {SO.addBatch.barcode.cancel}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
 
-      <form onSubmit={handleSubmit} className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-4">
         {error && (
           <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 p-3 text-sm font-medium">
             {error}
@@ -697,358 +651,407 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
             <span>{success}</span>
           </div>
         )}
-
-        <div>
-          <label className="block text-sm font-semibold mb-1">
-            {SO.addBatch.medicineName} <span className="text-expired">*</span>
-            {barcodeSource === 'catalogue' && <span className="ml-2 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-950">{SO.addBatch.barcode.verifyName}</span>}
-          </label>
-          <input
-            type="text"
-            required
-            disabled={disabled}
-            value={medicineName}
-            onChange={e => setMedicineName(e.target.value)}
-            placeholder="Amoxicillin"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base"
-          />
-          <p className="text-xs text-muted mt-1">{SO.addBatch.medicineNameHint}</p>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-sm font-semibold mb-1">
-              {SO.addBatch.category} <span className="text-expired">*</span>
-            </label>
-            <select
-              required
-              disabled={disabled}
-              value={categorySelect}
-              onChange={e => setCategorySelect(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base bg-white"
-            >
-              <option value="" disabled>{SO.addBatch.categoryChoose}</option>
-              {SO.addBatch.categories.map(c => (
-                <option key={c} value={c}>{c === OTHER_CATEGORY ? SO.addBatch.categoryOther : c}</option>
-              ))}
-            </select>
+        {strengthConflict?.conflict && (
+          <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 p-3 text-sm font-medium">
+            {strengthConflict.message}
           </div>
-
-          <div>
-            <label className="block text-sm font-semibold mb-1">{SO.addBatch.strength}</label>
-            <input
-              type="text"
-              disabled={disabled}
-              value={strength}
-              onChange={e => setStrength(e.target.value)}
-              placeholder={SO.addBatch.strengthPlaceholder}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base"
-            />
-          </div>
-        </div>
-
-        {isCustomCategory && (
-          <div>
-            <input
-              type="text"
-              required
-              disabled={disabled}
-              value={customCategory}
-              onChange={e => setCustomCategory(e.target.value)}
-              placeholder={SO.addBatch.categoryCustomPlaceholder}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base"
-            />
+        )}
+        {missingFields.length > 0 && (
+          <div className="rounded-lg bg-amber-100 border border-amber-300 text-amber-950 px-3 py-2.5 text-xs flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <strong>{SO.addBatch.intake.missing}:</strong>{' '}
+              {missingFields.map(f => SO.addBatch.intake.missingLabels[f] || f).join(', ')}.
+            </div>
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-sm font-semibold mb-1">
-              {SO.addBatch.batchNo} <span className="text-expired">*</span>
-            </label>
-            <input
-              type="text"
-              required
-              disabled={disabled}
-              value={batchNo}
-              onChange={e => setBatchNo(e.target.value.toUpperCase())}
-              placeholder="AMX-01"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base uppercase"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-semibold mb-1">
-              {SO.addBatch.quantity} <span className="text-expired">*</span>
-            </label>
-            <input
-              type="number"
-              required
-              min="0"
-              step="1"
-              inputMode="numeric"
-              disabled={disabled}
-              value={quantity}
-              onChange={e => setQuantity(e.target.value)}
-              placeholder="20"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-sm font-semibold mb-1">
-            {SO.addBatch.expiryDate} <span className="text-expired">*</span>
-          </label>
-          <input
-            type="text"
-            required
-            disabled={disabled}
-            value={expiryDate}
-            onChange={e => setExpiryDate(e.target.value)}
-            placeholder="2027-06"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base"
-          />
-          <p className="text-xs text-muted mt-1">{SO.addBatch.expiryHelp}</p>
-          {resolvedPreview && (
-            <p className="text-xs font-semibold text-primary mt-1">
-              {SO.addBatch.expiryPreview} {resolvedPreview}
-            </p>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-slate-100">
-          <div>
-            <label className="block text-sm font-semibold mb-1">{SO.addBatch.supplier}</label>
-            <input
-              type="text"
-              disabled={disabled}
-              value={supplier}
-              onChange={e => setSupplier(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-semibold mb-1">{SO.addBatch.purchasePrice}</label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              inputMode="decimal"
-              disabled={disabled}
-              value={purchasePrice}
-              onChange={e => setPurchasePrice(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base"
-            />
-          </div>
-        </div>
-
-        <button
-          type="submit"
-          disabled={disabled || saving}
-          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-base py-3.5 disabled:opacity-50"
-        >
-          <Save className="h-5 w-5" aria-hidden="true" />
-          <span>{saving ? SO.saving : barcode ? SO.addBatch.barcode.confirm : SO.addBatch.submit}</span>
-        </button>
-      </form>
-
-      {/* Item 6: Invoice photo multi-item editable preview */}
-      <div className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <h3 className="font-bold text-base flex items-center gap-2">
-              <Camera className="h-5 w-5 text-primary" aria-hidden="true" />
-              <span>{SO.addBatch.invoice.title}</span>
-            </h3>
-            <p className="text-xs text-muted mt-0.5">{SO.addBatch.invoice.subtitle}</p>
-          </div>
-          {!geminiConfigured && <span className="text-xs font-semibold text-muted">{SO.notConfigured}</span>}
-        </div>
-
-        <label className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 text-primary font-semibold py-2.5 text-sm cursor-pointer ${disabled || invBusy ? 'opacity-50 pointer-events-none' : 'hover:bg-primary/5'}`}>
-          <Upload className="h-4 w-4" aria-hidden="true" />
-          <span>{invBusy ? SO.addBatch.invoice.scanning : SO.addBatch.invoice.uploadButton}</span>
-          <input
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            capture="environment"
-            className="sr-only"
-            disabled={disabled || invBusy}
-            onChange={handleInvoiceFile}
-          />
-        </label>
-
-        {invErr && <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 p-2.5 text-sm">{invErr}</div>}
-        {invMsg && <div role="status" className="rounded-lg bg-green-50 border border-green-200 text-green-900 p-2.5 text-sm">{invMsg}</div>}
-
-        {invPreview && (
-          <div className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-3 text-sm">
-            <div className="flex flex-wrap gap-3 text-xs font-semibold">
-              <span>{SO.addBatch.excel.totalLabel}: {invPreview.summary.total}</span>
-              <span className="text-normal">{SO.addBatch.excel.validLabel}: {invPreview.summary.valid}</span>
-              <span className="text-urgent">{SO.addBatch.excel.duplicateLabel}: {invPreview.summary.duplicates}</span>
-              <span className="text-expired">{SO.addBatch.excel.invalidLabel}: {invPreview.summary.invalid}</span>
+        {!draftHasAny ? (
+          <p className="text-sm text-muted">{SO.addBatch.intake.draftEmpty}</p>
+        ) : (
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+            <div className="col-span-2">
+              <dt className="text-muted">{SO.addBatch.intake.fieldLabels.medicineName}</dt>
+              <dd className="font-bold break-words">
+                {draft.medicineName || '—'}
+                {barcodeSource === 'catalogue' && (
+                  <span className="ml-2 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                    {SO.addBatch.barcode.verifyName}
+                  </span>
+                )}
+              </dd>
             </div>
-
-            <div className="space-y-2 max-h-96 overflow-y-auto">
-              {invRows.map((r, idx) => (
-                <div
-                  key={idx}
-                  className={`rounded-lg p-2.5 border space-y-2 text-xs ${
-                    r.status === 'valid'
-                      ? 'bg-white border-green-200'
-                      : r.status === 'duplicate'
-                        ? 'bg-orange-50 border-orange-200'
-                        : 'bg-red-50 border-red-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between font-bold">
-                    <span>{SO.addBatch.excel.rowLabel} {r.rowNumber}</span>
-                    <span>
-                      {r.status === 'valid' ? SO.addBatch.excel.statusValid : r.status === 'duplicate' ? SO.addBatch.excel.statusDuplicate : SO.addBatch.excel.statusInvalid}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input value={r.medicineName} onChange={e => updateInvRow(idx, 'medicineName', e.target.value)} placeholder={SO.addBatch.medicineName} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
-                    <input value={r.category} onChange={e => updateInvRow(idx, 'category', e.target.value)} placeholder={SO.addBatch.category} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
-                    <input value={r.batchNo} onChange={e => updateInvRow(idx, 'batchNo', e.target.value.toUpperCase())} placeholder={SO.addBatch.batchNo} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs uppercase min-h-[36px]" />
-                    <input value={r.expiryDate} onChange={e => updateInvRow(idx, 'expiryDate', e.target.value)} placeholder="YYYY-MM / YYYY-MM-DD" className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
-                    <input type="number" min="0" step="1" value={r.quantity} onChange={e => updateInvRow(idx, 'quantity', e.target.value)} placeholder={SO.addBatch.quantity} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
-                    <input type="number" min="0" step="0.01" value={r.purchasePrice} onChange={e => updateInvRow(idx, 'purchasePrice', e.target.value)} placeholder={SO.addBatch.purchasePrice} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
-                  </div>
-                  {r.error && <div className="text-expired font-medium">{r.error}</div>}
-                </div>
-              ))}
+            <div>
+              <dt className="text-muted">{SO.addBatch.intake.fieldLabels.strength}</dt>
+              <dd className="font-bold">{draft.strength || '—'}</dd>
             </div>
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={disabled || invBusy}
-                onClick={handleSaveInvEdits}
-                className="rounded-xl bg-slate-800 text-white font-semibold px-3.5 py-2 text-xs disabled:opacity-50"
-              >
-                {SO.addBatch.invoice.saveRowEdits}
-              </button>
-              <button
-                type="button"
-                disabled={disabled || invBusy || invPreview.summary.valid === 0}
-                onClick={handleConfirmInvoice}
-                className="inline-flex items-center gap-1 rounded-xl bg-primary text-white font-bold px-4 py-2 text-xs disabled:opacity-50"
-              >
-                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                <span>{SO.addBatch.invoice.confirmButton}</span>
-              </button>
-              <button
-                type="button"
-                disabled={disabled || invBusy}
-                onClick={handleCancelInvoice}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white font-semibold px-3.5 py-2 text-xs disabled:opacity-50"
-              >
-                <XCircle className="h-4 w-4" aria-hidden="true" />
-                <span>{SO.addBatch.excel.cancelButton}</span>
-              </button>
+            <div>
+              <dt className="text-muted">{SO.addBatch.intake.fieldLabels.category}</dt>
+              <dd className="font-bold">{draft.category || '—'}</dd>
             </div>
-          </div>
+            <div>
+              <dt className="text-muted">{SO.addBatch.intake.fieldLabels.batchNo}</dt>
+              <dd className="font-bold break-all">{draft.batchNo || '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">{SO.addBatch.intake.fieldLabels.quantity}</dt>
+              <dd className="font-bold">{draft.quantity || '—'}</dd>
+            </div>
+            <div className="col-span-2">
+              <dt className="text-muted">{SO.addBatch.intake.fieldLabels.expiryDate}</dt>
+              <dd className="font-bold">
+                {draft.expiryDate || '—'}
+                {resolvedPreview && (
+                  <span className="ml-2 text-primary font-semibold">
+                    ({SO.addBatch.intake.resolvedExpiry}: {resolvedPreview})
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">{SO.addBatch.intake.fieldLabels.supplier}</dt>
+              <dd className="font-bold break-words">{draft.supplier || '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">{SO.addBatch.intake.fieldLabels.purchasePrice}</dt>
+              <dd className="font-bold">{draft.purchasePrice || '—'}</dd>
+            </div>
+            {barcode && (
+              <div className="col-span-2">
+                <dt className="text-muted">{SO.addBatch.barcode.scanned}</dt>
+                <dd><code className="break-all">{barcode}</code></dd>
+              </div>
+            )}
+          </dl>
         )}
-      </div>
 
-      {/* B8 Excel Import */}
-      <div className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
-        <div>
-          <h3 className="font-bold text-base flex items-center gap-2">
-            <FileSpreadsheet className="h-5 w-5 text-primary" aria-hidden="true" />
-            <span>{SO.addBatch.excel.title}</span>
-          </h3>
-          <p className="text-xs text-muted mt-0.5">{SO.addBatch.excel.subtitle}</p>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-col sm:flex-row gap-2">
           <button
             type="button"
-            onClick={handleDownloadTemplate}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold"
+            disabled={disabled || saving || chatBusy || missingFields.length > 0 || Boolean(strengthConflict?.conflict)}
+            onClick={handleConfirmDraft}
+            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold py-3 disabled:opacity-50"
           >
-            <Download className="h-4 w-4" aria-hidden="true" />
-            <span>{SO.addBatch.excel.downloadTemplate}</span>
+            <Save className="h-5 w-5" aria-hidden="true" />
+            <span>{saving ? SO.addBatch.intake.confirming : SO.addBatch.intake.confirm}</span>
           </button>
-
-          <label className={`inline-flex items-center gap-1.5 rounded-xl bg-slate-800 text-white px-3.5 py-2 text-sm font-semibold cursor-pointer ${disabled || excelBusy ? 'opacity-50 pointer-events-none' : ''}`}>
-            <Upload className="h-4 w-4" aria-hidden="true" />
-            <span>{excelBusy ? SO.addBatch.excel.uploading : SO.addBatch.excel.uploadButton}</span>
-            <input
-              type="file"
-              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-              className="sr-only"
-              disabled={disabled || excelBusy}
-              onChange={handleExcelFile}
-            />
-          </label>
+          <button
+            type="button"
+            disabled={disabled || saving || chatBusy}
+            onClick={resetConversation}
+            className="rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold disabled:opacity-50"
+          >
+            {SO.addBatch.intake.discard}
+          </button>
         </div>
+      </section>
 
-        {excelErr && <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 p-2.5 text-sm">{excelErr}</div>}
-        {excelMsg && <div role="status" className="rounded-lg bg-green-50 border border-green-200 text-green-900 p-2.5 text-sm">{excelMsg}</div>}
+      {/* Optional non-manual tools kept accessible in a collapsed section */}
+      <details className="bg-card rounded-2xl p-4 shadow-sm border border-slate-200">
+        <summary className="cursor-pointer text-sm font-semibold">
+          {SO.addBatch.intake.otherOptions}
+        </summary>
+        <div className="mt-4 space-y-4">
 
-        {excelPreview && (
-          <div className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-3 text-sm">
-            <div className="flex flex-wrap gap-3 text-xs font-semibold">
-              <span>{SO.addBatch.excel.totalLabel}: {excelPreview.summary.total}</span>
-              <span className="text-normal">{SO.addBatch.excel.validLabel}: {excelPreview.summary.valid}</span>
-              <span className="text-urgent">{SO.addBatch.excel.duplicateLabel}: {excelPreview.summary.duplicates}</span>
-              <span className="text-expired">{SO.addBatch.excel.invalidLabel}: {excelPreview.summary.invalid}</span>
+          {/* Optional package photo scan (S1): never saves automatically */}
+          <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold">{SO.addBatch.scanTitle}</span>
+              {!geminiConfigured && (
+                <span className="text-xs font-semibold text-muted">{SO.notConfigured}</span>
+              )}
+            </div>
+            <label className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 text-primary font-semibold py-3 cursor-pointer ${disabled ? 'opacity-50 pointer-events-none' : 'hover:bg-primary/5'}`}>
+              <Camera className="h-5 w-5" aria-hidden="true" />
+              <span>{scanning ? SO.addBatch.scanning : SO.addBatch.scanButton}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                className="sr-only"
+                disabled={disabled || scanning}
+                onChange={handleScanFile}
+              />
+            </label>
+            {scanMsg && <p className="text-xs text-muted">{scanMsg}</p>}
+          </div>
+
+          {/* S3/S4 barcode intake */}
+          <div className="rounded-xl border border-slate-200 p-3 space-y-3">
+            <div>
+              <h3 className="font-bold text-sm">{SO.addBatch.barcode.title}</h3>
+              <p className="text-xs text-muted mt-0.5">{SO.addBatch.barcode.subtitle}</p>
+            </div>
+            <button
+              type="button"
+              disabled={disabled || barcodeBusy || barcodeScanOpen}
+              onClick={() => {
+                setBarcodeErr('');
+                setBarcodeMsg('');
+                setBarcodeScanOpen(true);
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 text-primary font-semibold py-3 disabled:opacity-50"
+            >
+              <Camera className="h-5 w-5" aria-hidden="true" />
+              <span>{barcodeBusy ? SO.addBatch.barcode.lookupBusy : SO.addBatch.barcode.button}</span>
+            </button>
+            <label className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white font-semibold py-3 cursor-pointer ${disabled || barcodeBusy || barcodeImageBusy ? 'opacity-50 pointer-events-none' : 'hover:bg-slate-50'}`}>
+              <Upload className="h-5 w-5" aria-hidden="true" />
+              <span>{barcodeImageBusy ? SO.addBatch.barcode.imageScanning : SO.addBatch.barcode.imageButton}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                disabled={disabled || barcodeBusy || barcodeImageBusy}
+                onChange={handleBarcodeImage}
+              />
+            </label>
+            <div className="space-y-1.5">
+              <label htmlFor="manual-barcode" className="block text-sm font-semibold">{SO.addBatch.barcode.manualLabel}</label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="manual-barcode"
+                  type="text"
+                  inputMode="text"
+                  maxLength={128}
+                  disabled={disabled || barcodeBusy || barcodeImageBusy}
+                  value={manualBarcode}
+                  onChange={event => setManualBarcode(event.target.value)}
+                  placeholder={SO.addBatch.barcode.manualPlaceholder}
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-base"
+                />
+                <button
+                  type="button"
+                  disabled={disabled || barcodeBusy || barcodeImageBusy}
+                  onClick={handleManualBarcodeLookup}
+                  className="rounded-xl bg-primary px-4 py-2.5 font-semibold text-white disabled:opacity-50"
+                >
+                  {SO.addBatch.barcode.manualLookup}
+                </button>
+              </div>
+            </div>
+            {barcode && (
+              <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-sm">
+                <span className="font-semibold">{SO.addBatch.barcode.scanned}: </span>
+                <code className="break-all">{barcode}</code>
+              </div>
+            )}
+            {barcodeMsg && <p role="status" className="text-xs text-muted">{barcodeMsg}</p>}
+            {barcodeErr && <p role="alert" className="text-xs text-red-700">{barcodeErr}</p>}
+            {barcodeScanOpen && (
+              <div className="fixed inset-0 z-50 bg-slate-950/80 p-4 flex items-center justify-center" role="dialog" aria-modal="true" aria-label={SO.addBatch.barcode.title}>
+                <div className="w-full max-w-lg rounded-2xl bg-card p-4 space-y-3">
+                  <p className="font-semibold">{SO.addBatch.barcode.cameraHint}</p>
+                  <video ref={videoRef} autoPlay muted playsInline className="w-full max-h-[60vh] rounded-xl bg-black object-contain" />
+                  <button
+                    type="button"
+                    onClick={stopBarcodeScan}
+                    className="w-full rounded-xl border border-slate-300 bg-white py-3 font-semibold"
+                  >
+                    {SO.addBatch.barcode.cancel}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* S2 Invoice photo multi-item editable preview */}
+          <div className="rounded-xl border border-slate-200 p-3 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-sm flex items-center gap-2">
+                  <Camera className="h-4 w-4 text-primary" aria-hidden="true" />
+                  <span>{SO.addBatch.invoice.title}</span>
+                </h3>
+                <p className="text-xs text-muted mt-0.5">{SO.addBatch.invoice.subtitle}</p>
+              </div>
+              {!geminiConfigured && <span className="text-xs font-semibold text-muted">{SO.notConfigured}</span>}
             </div>
 
-            <div className="max-h-60 overflow-y-auto space-y-1.5">
-              {excelPreview.rows.map(r => (
-                <div
-                  key={r.rowNumber}
-                  className={`rounded-lg px-2.5 py-2 text-xs border ${
-                    r.status === 'valid'
-                      ? 'bg-white border-green-200'
-                      : r.status === 'duplicate'
-                        ? 'bg-orange-50 border-orange-200'
-                        : 'bg-red-50 border-red-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <strong>{SO.addBatch.excel.rowLabel} {r.rowNumber}: {r.medicineName || '—'} ({r.batchNo || '—'})</strong>
-                    <span className="font-bold">
-                      {r.status === 'valid' ? SO.addBatch.excel.statusValid : r.status === 'duplicate' ? SO.addBatch.excel.statusDuplicate : SO.addBatch.excel.statusInvalid}
-                    </span>
-                  </div>
-                  <div className="text-muted">
-                    {r.quantity != null ? r.quantity : '—'} · {r.resolvedExpiryDate || r.expiryDate || '—'}
-                    {r.error ? ` · ${r.error}` : ''}
-                  </div>
+            <label className={`w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 text-primary font-semibold py-2.5 text-sm cursor-pointer ${disabled || invBusy ? 'opacity-50 pointer-events-none' : 'hover:bg-primary/5'}`}>
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              <span>{invBusy ? SO.addBatch.invoice.scanning : SO.addBatch.invoice.uploadButton}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                className="sr-only"
+                disabled={disabled || invBusy}
+                onChange={handleInvoiceFile}
+              />
+            </label>
+
+            {invErr && <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 p-2.5 text-sm">{invErr}</div>}
+            {invMsg && <div role="status" className="rounded-lg bg-green-50 border border-green-200 text-green-900 p-2.5 text-sm">{invMsg}</div>}
+
+            {invPreview && (
+              <div className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-3 text-sm">
+                <div className="flex flex-wrap gap-3 text-xs font-semibold">
+                  <span>{SO.addBatch.excel.totalLabel}: {invPreview.summary.total}</span>
+                  <span className="text-normal">{SO.addBatch.excel.validLabel}: {invPreview.summary.valid}</span>
+                  <span className="text-urgent">{SO.addBatch.excel.duplicateLabel}: {invPreview.summary.duplicates}</span>
+                  <span className="text-expired">{SO.addBatch.excel.invalidLabel}: {invPreview.summary.invalid}</span>
                 </div>
-              ))}
+
+                <div className="space-y-2 max-h-96 overflow-y-auto">
+                  {invRows.map((r, idx) => (
+                    <div
+                      key={idx}
+                      className={`rounded-lg p-2.5 border space-y-2 text-xs ${
+                        r.status === 'valid'
+                          ? 'bg-white border-green-200'
+                          : r.status === 'duplicate'
+                            ? 'bg-orange-50 border-orange-200'
+                            : 'bg-red-50 border-red-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-bold">
+                        <span>{SO.addBatch.excel.rowLabel} {r.rowNumber}</span>
+                        <span>
+                          {r.status === 'valid' ? SO.addBatch.excel.statusValid : r.status === 'duplicate' ? SO.addBatch.excel.statusDuplicate : SO.addBatch.excel.statusInvalid}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input value={r.medicineName} onChange={e => updateInvRow(idx, 'medicineName', e.target.value)} placeholder={SO.addBatch.medicineName} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                        <input value={r.category} onChange={e => updateInvRow(idx, 'category', e.target.value)} placeholder={SO.addBatch.category} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                        <input value={r.batchNo} onChange={e => updateInvRow(idx, 'batchNo', e.target.value.toUpperCase())} placeholder={SO.addBatch.batchNo} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs uppercase min-h-[36px]" />
+                        <input value={r.expiryDate} onChange={e => updateInvRow(idx, 'expiryDate', e.target.value)} placeholder="YYYY-MM / YYYY-MM-DD" className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                        <input type="number" min="0" step="1" value={r.quantity} onChange={e => updateInvRow(idx, 'quantity', e.target.value)} placeholder={SO.addBatch.quantity} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                        <input type="number" min="0" step="0.01" value={r.purchasePrice} onChange={e => updateInvRow(idx, 'purchasePrice', e.target.value)} placeholder={SO.addBatch.purchasePrice} className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs min-h-[36px]" />
+                      </div>
+                      {r.error && <div className="text-expired font-medium">{r.error}</div>}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={disabled || invBusy}
+                    onClick={handleSaveInvEdits}
+                    className="rounded-xl bg-slate-800 text-white font-semibold px-3.5 py-2 text-xs disabled:opacity-50"
+                  >
+                    {SO.addBatch.invoice.saveRowEdits}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled || invBusy || invPreview.summary.valid === 0}
+                    onClick={handleConfirmInvoice}
+                    className="inline-flex items-center gap-1 rounded-xl bg-primary text-white font-bold px-4 py-2 text-xs disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    <span>{SO.addBatch.invoice.confirmButton}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled || invBusy}
+                    onClick={handleCancelInvoice}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white font-semibold px-3.5 py-2 text-xs disabled:opacity-50"
+                  >
+                    <XCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>{SO.addBatch.excel.cancelButton}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* B8 Excel Import */}
+          <div className="rounded-xl border border-slate-200 p-3 space-y-3">
+            <div>
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <FileSpreadsheet className="h-4 w-4 text-primary" aria-hidden="true" />
+                <span>{SO.addBatch.excel.title}</span>
+              </h3>
+              <p className="text-xs text-muted mt-0.5">{SO.addBatch.excel.subtitle}</p>
             </div>
 
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={disabled || excelBusy || excelPreview.summary.valid === 0}
-                onClick={handleConfirmExcel}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-primary text-white font-bold px-4 py-2 text-sm disabled:opacity-50"
+                onClick={handleDownloadTemplate}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold"
               >
-                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                <span>{SO.addBatch.excel.confirmButton}</span>
+                <Download className="h-4 w-4" aria-hidden="true" />
+                <span>{SO.addBatch.excel.downloadTemplate}</span>
               </button>
-              <button
-                type="button"
-                disabled={disabled || excelBusy}
-                onClick={handleCancelExcel}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white font-semibold px-4 py-2 text-sm disabled:opacity-50"
-              >
-                <XCircle className="h-4 w-4" aria-hidden="true" />
-                <span>{SO.addBatch.excel.cancelButton}</span>
-              </button>
+
+              <label className={`inline-flex items-center gap-1.5 rounded-xl bg-slate-800 text-white px-3.5 py-2 text-sm font-semibold cursor-pointer ${disabled || excelBusy ? 'opacity-50 pointer-events-none' : ''}`}>
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                <span>{excelBusy ? SO.addBatch.excel.uploading : SO.addBatch.excel.uploadButton}</span>
+                <input
+                  type="file"
+                  accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  className="sr-only"
+                  disabled={disabled || excelBusy}
+                  onChange={handleExcelFile}
+                />
+              </label>
             </div>
+
+            {excelErr && <div role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-900 p-2.5 text-sm">{excelErr}</div>}
+            {excelMsg && <div role="status" className="rounded-lg bg-green-50 border border-green-200 text-green-900 p-2.5 text-sm">{excelMsg}</div>}
+
+            {excelPreview && (
+              <div className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-3 text-sm">
+                <div className="flex flex-wrap gap-3 text-xs font-semibold">
+                  <span>{SO.addBatch.excel.totalLabel}: {excelPreview.summary.total}</span>
+                  <span className="text-normal">{SO.addBatch.excel.validLabel}: {excelPreview.summary.valid}</span>
+                  <span className="text-urgent">{SO.addBatch.excel.duplicateLabel}: {excelPreview.summary.duplicates}</span>
+                  <span className="text-expired">{SO.addBatch.excel.invalidLabel}: {excelPreview.summary.invalid}</span>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto space-y-1.5">
+                  {excelPreview.rows.map(r => (
+                    <div
+                      key={r.rowNumber}
+                      className={`rounded-lg px-2.5 py-2 text-xs border ${
+                        r.status === 'valid'
+                          ? 'bg-white border-green-200'
+                          : r.status === 'duplicate'
+                            ? 'bg-orange-50 border-orange-200'
+                            : 'bg-red-50 border-red-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <strong>{SO.addBatch.excel.rowLabel} {r.rowNumber}: {r.medicineName || '—'} ({r.batchNo || '—'})</strong>
+                        <span className="font-bold">
+                          {r.status === 'valid' ? SO.addBatch.excel.statusValid : r.status === 'duplicate' ? SO.addBatch.excel.statusDuplicate : SO.addBatch.excel.statusInvalid}
+                        </span>
+                      </div>
+                      <div className="text-muted">
+                        {r.quantity != null ? r.quantity : '—'} · {r.resolvedExpiryDate || r.expiryDate || '—'}
+                        {r.error ? ` · ${r.error}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={disabled || excelBusy || excelPreview.summary.valid === 0}
+                    onClick={handleConfirmExcel}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-primary text-white font-bold px-4 py-2 text-sm disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    <span>{SO.addBatch.excel.confirmButton}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled || excelBusy}
+                    onClick={handleCancelExcel}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white font-semibold px-4 py-2 text-sm disabled:opacity-50"
+                  >
+                    <XCircle className="h-4 w-4" aria-hidden="true" />
+                    <span>{SO.addBatch.excel.cancelButton}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </div>
+      </details>
     </div>
   );
 }

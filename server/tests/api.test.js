@@ -913,6 +913,401 @@ describe('A1-A3 & S1: Agent Summary, Confirmed Proposals, Photo Scan', () => {
   });
 });
 
+describe('A7: Conversational Add intake and Admin AI pharmacy registration', () => {
+  let pharmC;
+  let ownerCToken;
+
+  function geminiJson(obj) {
+    return {
+      status: 200,
+      ok: true,
+      json: async () => ({
+        candidates: [{
+          content: { parts: [{ text: JSON.stringify(obj) }] },
+        }],
+      }),
+    };
+  }
+
+  it('admins chat with AI to draft a pharmacy, never send passwords to AI, and owners can log in after confirm', async () => {
+    const beforePharmacies = await Pharmacy.countDocuments();
+    const beforeUsers = await User.countDocuments();
+
+    const forbidden = await api('/api/admin/pharmacy-intake', {
+      method: 'POST',
+      token: ownerAToken,
+      body: { message: 'Register a pharmacy' },
+    });
+    assert.equal(forbidden.status, 403);
+
+    const empty = await api('/api/admin/pharmacy-intake', {
+      method: 'POST',
+      token: adminToken,
+      body: { message: '   ' },
+    });
+    assert.equal(empty.status, 400);
+
+    const long = await api('/api/admin/pharmacy-intake', {
+      method: 'POST',
+      token: adminToken,
+      body: { message: 'a'.repeat(1001) },
+    });
+    assert.equal(long.status, 400);
+
+    // "schema" and password refusal are deterministic and never call the LLM.
+    setGeminiFetch(async () => {
+      throw new Error('LLM must not be called for schema or password refusal');
+    });
+    try {
+      const schema = await api('/api/admin/pharmacy-intake', {
+        method: 'POST',
+        token: adminToken,
+        body: { message: 'schema', draft: { name: 'Draft Pharmacy' } },
+      });
+      assert.equal(schema.status, 200);
+      assert.equal(schema.data.saved, false);
+      assert.match(schema.data.reply, /Draft Pharmacy/);
+      assert.match(schema.data.reply, /ownerPassword/);
+      assert.deepEqual(schema.data.missingFields, ['city', 'ownerName', 'ownerEmail']);
+      assert.equal(schema.data.readyToConfirm, false);
+
+      const passwordAttempt = await api('/api/admin/pharmacy-intake', {
+        method: 'POST',
+        token: adminToken,
+        body: { message: 'The owner password is Secret123!', draft: { name: 'Draft Pharmacy' } },
+      });
+      assert.equal(passwordAttempt.status, 200);
+      assert.match(passwordAttempt.data.reply, /Do not send passwords/i);
+      assert.equal(JSON.stringify(passwordAttempt.data).includes('Secret123!'), false);
+      assert.equal(passwordAttempt.data.draft.name, 'Draft Pharmacy');
+    } finally {
+      setGeminiFetch(null);
+    }
+
+    const unconf = await api('/api/admin/pharmacy-intake', {
+      method: 'POST',
+      token: adminToken,
+      body: { message: 'Register Salama Pharmacy' },
+    });
+    assert.equal(unconf.status, 503);
+    assert.equal(unconf.data.error, 'NOT_CONFIGURED');
+
+    setGeminiFetch(async () => geminiJson({
+      reply: 'Got it. Which city is the pharmacy in?',
+      name: 'Salama Pharmacy',
+      city: '',
+      alertEmail: '',
+      ownerName: '',
+      ownerEmail: '',
+    }));
+    let draft;
+    try {
+      const t1 = await api('/api/admin/pharmacy-intake', {
+        method: 'POST',
+        token: adminToken,
+        body: { message: 'Register Salama Pharmacy', history: [], draft: {} },
+      });
+      assert.equal(t1.status, 200);
+      assert.equal(t1.data.draft.name, 'Salama Pharmacy');
+      assert.deepEqual(t1.data.missingFields, ['city', 'ownerName', 'ownerEmail']);
+      assert.equal(t1.data.readyToConfirm, false);
+      assert.equal(t1.data.saved, false);
+      assert.match(t1.data.reply, /Got it/);
+      assert.equal(await Pharmacy.countDocuments(), beforePharmacies);
+      assert.equal(await User.countDocuments(), beforeUsers);
+      draft = t1.data.draft;
+
+      setGeminiFetch(async () => geminiJson({
+        reply: 'Thanks, the draft is ready.',
+        name: '',
+        city: 'Hargeysa',
+        alertEmail: 'alerts@salama.test',
+        ownerName: 'Owner C',
+        ownerEmail: 'ownerC@test.local',
+      }));
+      const t2 = await api('/api/admin/pharmacy-intake', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          message: 'Hargeysa, alert alerts@salama.test, owner Owner C ownerC@test.local',
+          history: [{ role: 'assistant', text: t1.data.reply }],
+          draft,
+        },
+      });
+      assert.equal(t2.status, 200);
+      assert.equal(t2.data.draft.name, 'Salama Pharmacy');
+      assert.equal(t2.data.draft.city, 'Hargeysa');
+      assert.equal(t2.data.draft.alertEmail, 'alerts@salama.test');
+      assert.equal(t2.data.draft.ownerName, 'Owner C');
+      assert.equal(t2.data.draft.ownerEmail, 'ownerc@test.local');
+      assert.deepEqual(t2.data.missingFields, []);
+      assert.deepEqual(t2.data.invalidFields, []);
+      assert.equal(t2.data.readyToConfirm, true);
+      assert.equal(t2.data.saved, false);
+      assert.equal(await Pharmacy.countDocuments(), beforePharmacies);
+      assert.equal(await User.countDocuments(), beforeUsers);
+      draft = t2.data.draft;
+
+      setGeminiFetch(async () => geminiJson({
+        reply: 'Please check the email addresses.',
+        name: '',
+        city: '',
+        alertEmail: 'bad-alert',
+        ownerName: '',
+        ownerEmail: 'not-an-email',
+      }));
+      const invalid = await api('/api/admin/pharmacy-intake', {
+        method: 'POST',
+        token: adminToken,
+        body: { message: 'Use bad-alert and not-an-email', history: [], draft },
+      });
+      assert.equal(invalid.status, 200);
+      assert.deepEqual(invalid.data.invalidFields.slice().sort(), ['alertEmail', 'ownerEmail']);
+      assert.equal(invalid.data.readyToConfirm, false);
+      assert.equal(invalid.data.saved, false);
+      assert.equal(await Pharmacy.countDocuments(), beforePharmacies);
+    } finally {
+      setGeminiFetch(null);
+    }
+
+    // Human confirmation via the existing admin route with the password entered separately.
+    const created = await api('/api/admin/pharmacies', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: draft.name,
+        city: draft.city,
+        alertEmail: draft.alertEmail,
+        owner: { name: draft.ownerName, email: draft.ownerEmail, password: 'OwnerCPass123!' },
+      },
+    });
+    assert.equal(created.status, 201);
+    pharmC = created.data.pharmacy;
+
+    const loginC = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'ownerc@test.local', password: 'OwnerCPass123!' },
+    });
+    assert.equal(loginC.status, 200);
+    assert.equal(loginC.data.user.role, 'owner');
+    assert.equal(loginC.data.pharmacy.id, pharmC.id);
+    ownerCToken = loginC.data.token;
+
+    const meC = await api('/api/auth/me', { token: ownerCToken });
+    assert.equal(meC.status, 200);
+    assert.equal(meC.data.pharmacy.name, 'Salama Pharmacy');
+  });
+
+  it('chats in multiple turns to build a medicine draft, answers schema without AI, and saves only after confirm', async () => {
+    const beforeBatches = await Batch.countDocuments({ pharmacyId: pharmC.id });
+    assert.ok(ownerCToken);
+
+    setGeminiFetch(async () => {
+      throw new Error('LLM must not be called for schema requests');
+    });
+    try {
+      const schema = await api('/api/agent/intake/chat', {
+        method: 'POST',
+        token: ownerCToken,
+        body: { message: 'what is still missing?', draft: { medicineName: 'Draft Med' } },
+      });
+      assert.equal(schema.status, 200);
+      assert.equal(schema.data.saved, false);
+      assert.match(schema.data.reply, /Draft Med/);
+      assert.deepEqual(schema.data.missingFields, ['category', 'batchNo', 'quantity', 'expiryDate']);
+    } finally {
+      setGeminiFetch(null);
+    }
+
+    const adminForbidden = await api('/api/agent/intake/chat', {
+      method: 'POST',
+      token: adminToken,
+      body: { message: 'schema' },
+    });
+    assert.equal(adminForbidden.status, 403);
+
+    const empty = await api('/api/agent/intake/chat', {
+      method: 'POST',
+      token: ownerCToken,
+      body: { message: '   ' },
+    });
+    assert.equal(empty.status, 400);
+
+    const long = await api('/api/agent/intake/chat', {
+      method: 'POST',
+      token: ownerCToken,
+      body: { message: 'a'.repeat(1001) },
+    });
+    assert.equal(long.status, 400);
+
+    const unconf = await api('/api/agent/intake/chat', {
+      method: 'POST',
+      token: ownerCToken,
+      body: { message: 'Amoxicillin 500mg capsules' },
+    });
+    assert.equal(unconf.status, 503);
+    assert.equal(unconf.data.error, 'NOT_CONFIGURED');
+
+    setGeminiFetch(async () => ({ status: 429, ok: false }));
+    try {
+      const rateLimited = await api('/api/agent/intake/chat', {
+        method: 'POST',
+        token: ownerCToken,
+        body: { message: 'Amoxicillin 500mg capsules' },
+      });
+      assert.equal(rateLimited.status, 429);
+      assert.equal(rateLimited.data.error, 'RATE_LIMITED');
+    } finally {
+      setGeminiFetch(null);
+    }
+
+    let capturedBodies = [];
+    setGeminiFetch(async (_url, init) => {
+      capturedBodies.push(JSON.parse(init.body));
+      return geminiJson({
+        reply: 'What is the expiry date?',
+        medicineName: 'Amoxicillin',
+        strength: '500mg',
+        category: 'Capsules',
+        batchNo: 'amx-02',
+        quantity: '20',
+        expiryDate: '',
+        supplier: '',
+        purchasePrice: '',
+      });
+    });
+    let draft;
+    try {
+      const t1 = await api('/api/agent/intake/chat', {
+        method: 'POST',
+        token: ownerCToken,
+        body: {
+          message: 'Amoxicillin 500mg capsules, batch amx-02, 20 units',
+          history: [{ role: 'assistant', text: 'Which medicine would you like to register?' }],
+          draft: {},
+        },
+      });
+      assert.equal(t1.status, 200);
+      draft = t1.data.draft;
+      assert.equal(draft.medicineName, 'Amoxicillin');
+      assert.equal(draft.strength, '500mg');
+      assert.equal(draft.category, 'Capsule'); // plural canonicalized
+      assert.equal(draft.batchNo, 'AMX-02');
+      assert.equal(draft.quantity, '20');
+      assert.equal(draft.expiryDate, '');
+      assert.deepEqual(t1.data.missingFields, ['expiryDate']);
+      assert.equal(t1.data.readyToConfirm, false);
+      assert.equal(t1.data.saved, false);
+      assert.equal(t1.data.requiresConfirmation, true);
+      assert.equal(await Batch.countDocuments({ pharmacyId: pharmC.id }), beforeBatches);
+      assert.equal(capturedBodies.length, 1);
+      assert.ok(JSON.stringify(capturedBodies[0]).toLowerCase().includes('amx-02'));
+      assert.equal(capturedBodies[0].generationConfig.responseMimeType, 'application/json');
+    } finally {
+      setGeminiFetch(null);
+    }
+
+    setGeminiFetch(async () => geminiJson({
+      reply: 'Expiry noted.',
+      medicineName: '',
+      strength: '',
+      category: '',
+      batchNo: '',
+      quantity: '',
+      expiryDate: '2027-08',
+      supplier: 'Hargeisa Pharma',
+      purchasePrice: '1.20',
+    }));
+    try {
+      const t2 = await api('/api/agent/intake/chat', {
+        method: 'POST',
+        token: ownerCToken,
+        body: {
+          message: 'Expires 2027-08, supplier Hargeisa Pharma, price $1.20',
+          history: [{ role: 'assistant', text: 'What is the expiry date?' }],
+          draft,
+        },
+      });
+      assert.equal(t2.status, 200);
+      draft = t2.data.draft;
+      assert.equal(draft.medicineName, 'Amoxicillin');
+      assert.equal(draft.strength, '500mg');
+      assert.equal(draft.category, 'Capsule');
+      assert.equal(draft.batchNo, 'AMX-02');
+      assert.equal(draft.quantity, '20');
+      assert.equal(draft.expiryDate, '2027-08');
+      assert.equal(draft.resolvedExpiryDate, '2027-08-31');
+      assert.equal(draft.supplier, 'Hargeisa Pharma');
+      assert.equal(draft.purchasePrice, '1.2');
+      assert.deepEqual(t2.data.missingFields, []);
+      assert.equal(t2.data.readyToConfirm, true);
+      assert.equal(t2.data.saved, false);
+      assert.match(t2.data.reply, /Expiry noted/);
+      assert.match(t2.data.reply, /Confirm and save/i);
+      assert.equal(await Batch.countDocuments({ pharmacyId: pharmC.id }), beforeBatches);
+    } finally {
+      setGeminiFetch(null);
+    }
+
+    const finalSchema = await api('/api/agent/intake/chat', {
+      method: 'POST',
+      token: ownerCToken,
+      body: { message: 'schema', draft },
+    });
+    assert.equal(finalSchema.status, 200);
+    assert.match(finalSchema.data.reply, /Hargeisa Pharma/);
+    assert.equal(finalSchema.data.readyToConfirm, true);
+
+    // Human confirmation saves the reviewed draft.
+    const saved = await api('/api/batches', {
+      method: 'POST',
+      token: ownerCToken,
+      body: {
+        medicineName: draft.medicineName,
+        strength: draft.strength,
+        category: draft.category,
+        batchNo: draft.batchNo,
+        quantity: Number(draft.quantity),
+        expiryDate: draft.expiryDate,
+        supplier: draft.supplier,
+        purchasePrice: Number(draft.purchasePrice),
+      },
+    });
+    assert.equal(saved.status, 201);
+    assert.equal(saved.data.item.medicineName, 'Amoxicillin');
+    assert.equal(saved.data.item.expiryDate, '2027-08-31');
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmC.id }), beforeBatches + 1);
+
+    // Conflicting strength is flagged and never silently kept.
+    setGeminiFetch(async () => geminiJson({
+      reply: 'Noted.',
+      medicineName: 'Amoxicillin 500mg',
+      strength: '250mg',
+      category: 'Capsule',
+      batchNo: 'AMX-03',
+      quantity: '5',
+      expiryDate: '2027-09',
+      supplier: '',
+      purchasePrice: '',
+    }));
+    try {
+      const conflict = await api('/api/agent/intake/chat', {
+        method: 'POST',
+        token: ownerCToken,
+        body: { message: 'Amoxicillin 500mg 250mg capsules, batch AMX-03, 5 units, expiry 2027-09', draft: {} },
+      });
+      assert.equal(conflict.status, 200);
+      assert.equal(conflict.data.draft.strength, '');
+      assert.ok(conflict.data.strengthConflict);
+      assert.equal(conflict.data.readyToConfirm, false);
+      assert.equal(conflict.data.saved, false);
+    } finally {
+      setGeminiFetch(null);
+    }
+    assert.equal(await Batch.countDocuments({ pharmacyId: pharmC.id }), beforeBatches + 1);
+  });
+});
+
 describe('M4 & X2: Subscription Read-Only Mode and Login Rate Limit', () => {
   it('enforces read-only when pharmacy is unpaid while keeping all data (M4)', async () => {
     const unpaid = await api(`/api/admin/pharmacies/${pharmB.id}`, {
@@ -2473,6 +2868,112 @@ describe('Claude (Anthropic API) Provider with Mocks', () => {
       assert.equal(intakeRes.data.draft.purchasePrice, '2.5');
       assert.equal(intakeRes.data.requiresClarification, false);
       assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), intakeBefore);
+
+      // A7 conversational Add intake with Claude forced tool (draft only, no save)
+      let claudeChatBody;
+      setLlmFetch(async (_url, init) => {
+        const body = JSON.parse(init.body);
+        claudeChatBody = body;
+        assert.deepEqual(body.tool_choice, { type: 'tool', name: 'update_medicine_intake' });
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            content: [{
+              type: 'tool_use',
+              id: 'toolu_chat_intake',
+              name: 'update_medicine_intake',
+              input: {
+                reply: 'Got it. What is the expiry date?',
+                medicineName: 'Azithro',
+                strength: '500mg',
+                category: 'Capsules',
+                batchNo: 'az-8',
+                quantity: '12',
+                expiryDate: '',
+                supplier: '',
+                purchasePrice: '',
+              },
+            }],
+            usage: { input_tokens: 100, output_tokens: 40 },
+          }),
+        };
+      });
+      const chatIntakeBefore = await Batch.countDocuments({ pharmacyId: pharmA.id });
+      const claudeChat = await api('/api/agent/intake/chat', {
+        method: 'POST',
+        token: ownerAToken,
+        body: {
+          message: 'Azithro 500mg capsules batch az-8 12 units',
+          history: [
+            { role: 'assistant', text: 'Which medicine would you like to register?' },
+            { role: 'user', text: 'I want to add Azithro' },
+            { role: 'assistant', text: 'What are the details?' },
+          ],
+          draft: {},
+        },
+      });
+      assert.equal(claudeChat.status, 200);
+      assert.equal(claudeChat.data.provider, 'claude');
+      assert.equal(claudeChat.data.draft.medicineName, 'Azithro');
+      assert.equal(claudeChat.data.draft.category, 'Capsule');
+      assert.equal(claudeChat.data.draft.batchNo, 'AZ-8');
+      assert.deepEqual(claudeChat.data.missingFields, ['expiryDate']);
+      assert.equal(claudeChat.data.saved, false);
+      assert.match(claudeChat.data.reply, /Got it/);
+      assert.match(claudeChat.data.reply, /Still needed: expiry date/i);
+      assert.equal(await Batch.countDocuments({ pharmacyId: pharmA.id }), chatIntakeBefore);
+      assert.ok(claudeChatBody);
+      assert.equal(claudeChatBody.messages[0].role, 'user');
+      assert.equal(claudeChatBody.messages[1].role, 'assistant');
+      assert.equal(claudeChatBody.messages[2].role, 'user');
+      assert.ok(JSON.stringify(claudeChatBody.messages).includes('I want to add Azithro'));
+
+      // A7 Admin AI pharmacy registration with Claude forced tool (draft only, never passwords)
+      let claudeAdminBody;
+      setLlmFetch(async (_url, init) => {
+        const body = JSON.parse(init.body);
+        claudeAdminBody = body;
+        assert.deepEqual(body.tool_choice, { type: 'tool', name: 'update_pharmacy_intake' });
+        const props = body.tools[0].input_schema.properties;
+        assert.equal('ownerPassword' in props, false);
+        assert.equal('password' in props, false);
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            content: [{
+              type: 'tool_use',
+              id: 'toolu_admin_intake',
+              name: 'update_pharmacy_intake',
+              input: {
+                reply: 'Thanks. I have the pharmacy details.',
+                name: 'Claude Pharmacy',
+                city: 'Hargeysa',
+                alertEmail: '',
+                ownerName: 'Claude Owner',
+                ownerEmail: 'Claude.Owner@test.local',
+              },
+            }],
+            usage: { input_tokens: 90, output_tokens: 35 },
+          }),
+        };
+      });
+      const claudeAdmin = await api('/api/admin/pharmacy-intake', {
+        method: 'POST',
+        token: adminToken,
+        body: { message: 'Register Claude Pharmacy in Hargeysa, owner Claude Owner claude.owner@test.local', history: [], draft: {} },
+      });
+      assert.equal(claudeAdmin.status, 200);
+      assert.equal(claudeAdmin.data.provider, 'claude');
+      assert.equal(claudeAdmin.data.draft.name, 'Claude Pharmacy');
+      assert.equal(claudeAdmin.data.draft.city, 'Hargeysa');
+      assert.equal(claudeAdmin.data.draft.ownerName, 'Claude Owner');
+      assert.equal(claudeAdmin.data.draft.ownerEmail, 'claude.owner@test.local');
+      assert.equal(claudeAdmin.data.readyToConfirm, true);
+      assert.equal(claudeAdmin.data.saved, false);
+      assert.equal(await Pharmacy.findOne({ name: 'Claude Pharmacy' }).lean(), null);
+      assert.ok(claudeAdminBody);
 
       // Invoice photo scan using forced tool_choice
       setLlmFetch(async (_url, init) => {
