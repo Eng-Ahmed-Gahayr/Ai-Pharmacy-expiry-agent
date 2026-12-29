@@ -1,6 +1,17 @@
-const { Medicine, Batch, ActionLog } = require('../models');
-const { parseExpiry, daysLeft, level, statusBucket, formatUtcDate, mogadishuDateKey } = require('../expiry');
+const { Medicine, Batch, ActionLog, Alert, StockAlert, DailySummary } = require('../models');
+const {
+  ACTION_REMOVE_TEXT,
+  ACTION_DECIDE_TEXT,
+  expiryRecommendation,
+  parseExpiry,
+  daysLeft,
+  level,
+  statusBucket,
+  formatUtcDate,
+  mogadishuDateKey,
+} = require('../expiry');
 const { hasValidCheckDigit } = require('./barcode');
+const { buildTemplateSummary } = require('./gemini');
 
 function enrichBatch(batchDoc, medById, thresholds, now = new Date()) {
   const med = medById.get(String(batchDoc.medicineId));
@@ -76,7 +87,7 @@ async function getMedicineStock(pharmacyId, { now = new Date() } = {}) {
   });
 }
 
-function summarizeBatches(items, now = new Date()) {
+function computeExpiryTotals(items) {
   const activeItems = items.filter(b => b.status === 'active' && b.quantity > 0);
   const counts = { expired: 0, urgent: 0, soon: 0, normal: 0 };
   let availableStock = 0;
@@ -98,15 +109,246 @@ function summarizeBatches(items, now = new Date()) {
   }
 
   return {
-    dateKey: mogadishuDateKey(now),
+    activeItems,
     counts,
     availableStock,
     expiredStock,
     totalQuantity: availableStock + expiredStock,
     valueAtRisk: Number(valueAtRisk.toFixed(2)),
     missingPrice,
-    topItems: activeItems.filter(b => b.bucket !== 'normal').slice(0, 15),
   };
+}
+
+function summarizeBatches(items, now = new Date()) {
+  const totals = computeExpiryTotals(items);
+  return {
+    dateKey: mogadishuDateKey(now),
+    counts: totals.counts,
+    availableStock: totals.availableStock,
+    expiredStock: totals.expiredStock,
+    totalQuantity: totals.totalQuantity,
+    valueAtRisk: totals.valueAtRisk,
+    missingPrice: totals.missingPrice,
+    topItems: totals.activeItems.filter(b => b.bucket !== 'normal').slice(0, 15),
+  };
+}
+
+function normalizeStrengthToken(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/,/g, '')
+    .replace(/\s+/g, '')
+    .replace(/μg|ug/g, 'mcg')
+    .trim();
+}
+
+function extractStrengthTokens(text) {
+  const source = String(text || '');
+  // Match combo strengths like 500/125mg or 250mg/5ml, and single strengths like 500mg, 1.5g, 0.5%, 100mcg, 1000iu.
+  const regex = /\b\d+(?:[.,]\d+)?\s*(?:mg|mcg|ug|μg|g|ml|l|iu|%)(?:\s*\/\s*\d+(?:[.,]\d+)?\s*(?:mg|mcg|ug|μg|g|ml|l|iu|%)?)?|\b\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?\s*(?:mg|mcg|ug|μg|g|ml|l|iu|%)/gi;
+  const matches = source.match(regex) || [];
+  return [...new Set(matches.map(normalizeStrengthToken).filter(Boolean))];
+}
+
+// Detect conflict when medicineName embeds a dosage strength that differs from the separate strength field.
+function detectStrengthConflict(medicineName, strength) {
+  const nameTokens = extractStrengthTokens(medicineName);
+  const fieldTokens = extractStrengthTokens(strength);
+  if (nameTokens.length === 0 || fieldTokens.length === 0) {
+    return { conflict: false, nameStrengths: nameTokens, fieldStrengths: fieldTokens, message: '' };
+  }
+  const nameSet = new Set(nameTokens);
+  const fieldSet = new Set(fieldTokens);
+  const hasMatch = nameTokens.some(t => fieldSet.has(t)) && fieldTokens.every(t => nameSet.has(t));
+  if (hasMatch) {
+    return { conflict: false, nameStrengths: nameTokens, fieldStrengths: fieldTokens, message: '' };
+  }
+  const nameStr = nameTokens.join(', ');
+  const fieldStr = fieldTokens.join(', ');
+  return {
+    conflict: true,
+    nameStrengths: nameTokens,
+    fieldStrengths: fieldTokens,
+    message: `Xoogga la sawiray (${fieldStr}) wuxuu ka duwan yahay kan magaca ku qoran (${nameStr}). Fadlan hubi kan saxda ah; labadaba lama kaydinayo.`,
+  };
+}
+
+function buildLowStockAlertMsg(medicineName, availableQuantity, threshold) {
+  return `Kaydka ${medicineName} wuu sii dhammaanayaa: ${availableQuantity} xabbo ayaa la heli karaa, xadka digniintuna waa ${threshold}.`;
+}
+
+// Live alert reader shared by GET /api/alerts, GET /api/dashboard, and chat list_alerts.
+// Excludes alerts whose batch is removed, finished, quantity=0, expiryDate changed, or no longer in alert range.
+async function getLiveAlerts(pharmacyId, pharmacy, { unreadOnly = false, level: levelFilter = '', limit = 200, now = new Date() } = {}) {
+  const thresholds = Array.isArray(pharmacy?.thresholds) && pharmacy.thresholds.length > 0
+    ? pharmacy.thresholds
+    : [7, 30, 60, 90];
+
+  const includeExpiry = levelFilter !== 'low_stock';
+  const includeLowStock = !levelFilter || levelFilter === 'low_stock';
+
+  const expiryFilter = { pharmacyId };
+  if (unreadOnly) expiryFilter.readAt = null;
+  if (levelFilter && levelFilter !== 'low_stock') expiryFilter.level = String(levelFilter);
+
+  const alerts = includeExpiry
+    ? await Alert.find(expiryFilter).sort({ createdAt: -1 }).limit(Math.max(limit * 2, 200)).lean()
+    : [];
+
+  const batchIds = [...new Set(alerts.map(a => String(a.batchId)))];
+  const batches = batchIds.length
+    ? await Batch.find({ _id: { $in: batchIds }, pharmacyId, status: 'active', quantity: { $gt: 0 } }).lean()
+    : [];
+  const batchMap = new Map(batches.map(b => [String(b._id), b]));
+
+  const medIds = [...new Set(batches.map(b => String(b.medicineId)))];
+  const meds = medIds.length
+    ? await Medicine.find({ _id: { $in: medIds }, pharmacyId }).lean()
+    : [];
+  const medMap = new Map(meds.map(m => [String(m._id), m]));
+
+  const liveExpiryItems = [];
+  for (const a of alerts) {
+    const b = batchMap.get(String(a.batchId));
+    if (!b) continue; // Removed, finished, zero quantity, or deleted batch leaves alerts!
+    if (formatUtcDate(b.expiryDate) !== formatUtcDate(a.expiryDate)) continue; // Stale alert after expiry date edit.
+    const days = daysLeft(b.expiryDate, now);
+    const currentLvl = level(days, thresholds);
+    if (currentLvl === 'normal') continue;
+
+    const med = medMap.get(String(b.medicineId));
+    liveExpiryItems.push({
+      id: String(a._id),
+      type: 'expiry',
+      batchId: String(a.batchId),
+      medicineName: med ? med.name : '',
+      strength: med ? med.strength || '' : '',
+      batchNo: b.batchNo,
+      expiryDate: formatUtcDate(a.expiryDate),
+      days,
+      level: a.level === 'expired' ? 'expired' : Number(a.level),
+      recommendation: expiryRecommendation(days),
+      message: a.message,
+      readAt: a.readAt || null,
+      emailStatus: a.emailStatus || 'not_configured',
+      emailError: a.emailError || '',
+      createdAt: a.createdAt,
+    });
+  }
+
+  let stockItems = [];
+  if (includeLowStock) {
+    const stockFilter = { pharmacyId, active: true };
+    if (unreadOnly) stockFilter.readAt = null;
+    stockItems = await StockAlert.find(stockFilter).sort({ createdAt: -1 }).limit(limit).lean();
+  }
+  const stockMedIds = [...new Set(stockItems.map(a => String(a.medicineId)))];
+  const stockMeds = stockMedIds.length
+    ? await Medicine.find({ _id: { $in: stockMedIds }, pharmacyId }).lean()
+    : [];
+  const stockMedMap = new Map(stockMeds.map(m => [String(m._id), m]));
+
+  const liveStockItems = stockItems.map(a => {
+    const med = stockMedMap.get(String(a.medicineId));
+    return {
+      id: String(a._id),
+      type: 'low_stock',
+      medicineId: String(a.medicineId),
+      medicineName: med ? med.name : '',
+      strength: med ? med.strength || '' : '',
+      availableQuantity: a.availableQuantity,
+      threshold: a.threshold,
+      message: a.message,
+      clearedAt: a.clearedAt || null,
+      readAt: a.readAt || null,
+      emailStatus: a.emailStatus || 'not_configured',
+      emailError: a.emailError || '',
+      createdAt: a.createdAt,
+    };
+  });
+
+  const items = [...liveExpiryItems, ...liveStockItems]
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .slice(0, limit);
+
+  return {
+    items,
+    unreadCount: items.filter(i => !i.readAt).length,
+    liveExpiryItems,
+    liveStockItems,
+  };
+}
+
+// Reconcile active low-stock alerts immediately after any stock or threshold change (no duplicates).
+async function syncStockAlertsForPharmacy(pharmacyId, { now = new Date() } = {}) {
+  const [meds, batches] = await Promise.all([
+    Medicine.find({ pharmacyId }).lean(),
+    Batch.find({ pharmacyId, status: 'active', quantity: { $gt: 0 } }).lean(),
+  ]);
+  const availableByMedicine = new Map(meds.map(m => [String(m._id), 0]));
+  for (const b of batches) {
+    if (daysLeft(b.expiryDate, now) < 0) continue;
+    const mid = String(b.medicineId);
+    if (availableByMedicine.has(mid)) {
+      availableByMedicine.set(mid, availableByMedicine.get(mid) + b.quantity);
+    }
+  }
+
+  let createdCount = 0;
+  for (const med of meds) {
+    const threshold = Number.isInteger(med.lowStockThreshold) ? med.lowStockThreshold : 0;
+    const availableQuantity = availableByMedicine.get(String(med._id)) || 0;
+    const activeQuery = { pharmacyId, medicineId: med._id, active: true };
+    if (threshold <= 0 || availableQuantity > threshold) {
+      await StockAlert.updateOne(activeQuery, { $set: { clearedAt: now, active: false } });
+      continue;
+    }
+    const medicineName = med.strength ? `${med.name} ${med.strength}` : med.name;
+    const message = buildLowStockAlertMsg(medicineName, availableQuantity, threshold);
+    const existing = await StockAlert.findOne(activeQuery).lean();
+    if (existing) {
+      await StockAlert.updateOne(
+        { _id: existing._id, pharmacyId },
+        { $set: { threshold, availableQuantity, message } }
+      );
+      continue;
+    }
+    try {
+      await StockAlert.create({
+        pharmacyId,
+        medicineId: med._id,
+        threshold,
+        availableQuantity,
+        message,
+        emailStatus: 'not_configured',
+      });
+      createdCount += 1;
+    } catch (err) {
+      if (err && err.code !== 11000) throw err;
+    }
+  }
+  return { createdCount };
+}
+
+// Recompute and refresh cached DailySummary from live DB totals after any stock change.
+async function refreshDailySummary(pharmacyId, pharmacy, { now = new Date() } = {}) {
+  const items = await getEnrichedBatches(pharmacyId, pharmacy, { now });
+  const snapshot = summarizeBatches(items, now);
+  const summaryText = buildTemplateSummary(snapshot);
+  const dateKey = mogadishuDateKey(now);
+  await DailySummary.findOneAndUpdate(
+    { pharmacyId, dateKey },
+    { $set: { summaryText, source: 'template', error: '' } },
+    { upsert: true, returnDocument: 'after' }
+  );
+  return { dateKey, summaryText, source: 'template', snapshot };
+}
+
+async function onStockChanged(pharmacyId, pharmacy, { now = new Date() } = {}) {
+  await Promise.all([
+    syncStockAlertsForPharmacy(pharmacyId, { now }),
+    refreshDailySummary(pharmacyId, pharmacy, { now }),
+  ]);
 }
 
 function validateRegisterInput(input = {}) {
@@ -150,6 +392,11 @@ function validateRegisterInput(input = {}) {
     else priceError = true;
   }
 
+  const strengthConflict = detectStrengthConflict(medicineName, strength);
+  if (strengthConflict.conflict) {
+    missingFields.push('strength');
+  }
+
   return {
     draft: {
       medicineName,
@@ -165,6 +412,7 @@ function validateRegisterInput(input = {}) {
     },
     expiryDate,
     missingFields,
+    strengthConflict,
     priceError,
     barcodeError: barcodeInputInvalidType || barcode.length > 128 || /[\u0000-\u001f\u007f]/.test(barcode),
     barcodeCheckDigitError: /^\d+$/.test(barcode) && [8, 12, 13, 14].includes(barcode.length)
@@ -175,7 +423,17 @@ function validateRegisterInput(input = {}) {
 // Shared batch registration logic reused by POST /api/batches and confirmed A5 chat drafts.
 async function createBatchRecord({ pharmacyId, pharmacy, userId, input, source = 'user', logAction = false }) {
   const checked = validateRegisterInput(input);
-  const { draft, expiryDate, priceError, barcodeError, barcodeCheckDigitError } = checked;
+  const { draft, expiryDate, priceError, barcodeError, barcodeCheckDigitError, strengthConflict } = checked;
+
+  if (strengthConflict?.conflict) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'STRENGTH_CONFLICT',
+      message: strengthConflict.message,
+      strengthConflict,
+    };
+  }
 
   if (priceError) {
     return { ok: false, status: 400, error: 'VALIDATION_ERROR', message: 'Purchase price must be 0 or greater' };
@@ -457,11 +715,9 @@ function buildPriorityTemplateExplanation(ranked) {
     return 'Maanta ma jiraan batch-yo dhacay ama 90 maalmood gudahood dhacaya. Si caadi ah u sii wad la socodka.';
   }
   const top = ranked.items.slice(0, 4).map(i => {
-    const verb = i.action === 'remove'
-      ? 'Ka saar (dhacay — lama iibin karo)'
-      : i.action === 'contact_supplier'
-        ? `La xidhiidh keenaha (${i.supplier})`
-        : 'Hore u iibi';
+    const verb = i.days <= 7 || i.action === 'remove'
+      ? ACTION_REMOVE_TEXT
+      : ACTION_DECIDE_TEXT;
     return `- ${i.medicineName} (${i.batchNo}): ${verb} — ${i.days < 0 ? Math.abs(i.days) + ' maalmood dhaafay' : i.days + ' maalmood haray'}${i.value > 0 ? `, $${i.value.toFixed(2)}` : ''}.`;
   });
   return [`Mudnaanta maanta (${ranked.items.length} batch):`, ...top].join('\n');
@@ -471,7 +727,15 @@ module.exports = {
   enrichBatch,
   getEnrichedBatches,
   getMedicineStock,
+  computeExpiryTotals,
   summarizeBatches,
+  extractStrengthTokens,
+  detectStrengthConflict,
+  getLiveAlerts,
+  syncStockAlertsForPharmacy,
+  refreshDailySummary,
+  onStockChanged,
+  buildLowStockAlertMsg,
   validateRegisterInput,
   createBatchRecord,
   applyStockAction,

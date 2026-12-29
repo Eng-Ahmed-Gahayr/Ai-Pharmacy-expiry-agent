@@ -2682,3 +2682,155 @@ describe('S8: Batch-level sale deductions', () => {
     assert.equal(stockAlerts[0].availableQuantity, 2);
   });
 });
+
+describe('STEP 1: Live Consistency, Expiry Wording, Strength Conflict', () => {
+  it('keeps home, report, alerts, chat and daily summary in sync and drops removed/finished batches', async () => {
+    const createRes = await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'SyncTestDrug',
+        category: 'Tablet',
+        batchNo: 'SYNC-01',
+        quantity: 6,
+        expiryDate: '2027-01-03', // within 7 days of 2026-12-29
+        purchasePrice: 10,
+      },
+    });
+    assert.equal(createRes.status, 201);
+    const syncBatchId = createRes.data.item.id;
+
+    await runExpiryJob({ pharmacyId: pharmA.id, recordJobRun: false, sendEmails: false });
+
+    const dashBefore = await api('/api/dashboard', { token: ownerAToken });
+    const repBefore = await api('/api/reports/expiry', { token: ownerAToken });
+    const alertsBefore = await api('/api/alerts', { token: ownerAToken });
+    assert.equal(dashBefore.data.valueAtRisk, repBefore.data.valueAtRisk);
+    assert.equal(dashBefore.data.missingPrice, repBefore.data.missingPrice);
+    assert.equal(dashBefore.data.expiredStock, repBefore.data.expiredQuantity);
+    assert.equal(alertsBefore.data.items.some(a => a.batchNo === 'SYNC-01'), true);
+    assert.ok(dashBefore.data.latestSummary?.summaryText.includes(`$${dashBefore.data.valueAtRisk.toFixed(2)}`));
+
+    // Remove the batch -> must leave alerts, totals, AND refresh cached DailySummary immediately!
+    const remRes = await api(`/api/batches/${syncBatchId}/actions`, {
+      method: 'POST',
+      token: ownerAToken,
+      body: { type: 'removed', confirm: true, note: 'Removed in Step 1 test' },
+    });
+    assert.equal(remRes.status, 200);
+
+    const dashAfter = await api('/api/dashboard', { token: ownerAToken });
+    const repAfter = await api('/api/reports/expiry', { token: ownerAToken });
+    const alertsAfter = await api('/api/alerts', { token: ownerAToken });
+    assert.equal(dashAfter.data.valueAtRisk, Number((dashBefore.data.valueAtRisk - 60).toFixed(2)));
+    assert.equal(dashAfter.data.valueAtRisk, repAfter.data.valueAtRisk);
+    assert.equal(dashAfter.data.missingPrice, repAfter.data.missingPrice);
+    assert.equal(alertsAfter.data.items.some(a => a.batchNo === 'SYNC-01'), false);
+    assert.equal(dashAfter.data.unreadAlerts, alertsAfter.data.items.filter(a => !a.readAt).length);
+    assert.ok(dashAfter.data.latestSummary?.summaryText.includes(`$${dashAfter.data.valueAtRisk.toFixed(2)}`));
+  });
+
+  it('never suggests selling <= 7 days stock and uses exact Somali pharmacist guidance for 8-90 days', async () => {
+    const todayMs = Date.now();
+    const dateInDays = d => new Date(todayMs + d * 86400000).toISOString().slice(0, 10);
+
+    await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'FiveDaysLeft',
+        category: 'Tablet',
+        batchNo: 'D5-RULE',
+        quantity: 4,
+        expiryDate: dateInDays(5),
+        purchasePrice: 5,
+      },
+    });
+    await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'TwentyDaysLeft',
+        category: 'Tablet',
+        batchNo: 'D20-RULE',
+        quantity: 4,
+        expiryDate: dateInDays(20),
+        purchasePrice: 5,
+      },
+    });
+
+    const prio = await api('/api/priorities', { token: ownerAToken });
+    assert.equal(prio.status, 200);
+    const d5 = prio.data.items.find(i => i.batchNo === 'D5-RULE');
+    const d20 = prio.data.items.find(i => i.batchNo === 'D20-RULE');
+    assert.ok(d5);
+    assert.ok(d20);
+    assert.equal(d5.action, 'remove');
+    assert.equal(d5.recommendation, 'Ka saar, farmasiiste ha hubiyo');
+    assert.equal(d20.action, 'pharmacist_decide');
+    assert.equal(d20.recommendation, "Farmasiistuhu ha go'aamiyo: iibi hore ama celi");
+    assert.ok(prio.data.explanation.includes('Ka saar, farmasiiste ha hubiyo'));
+  });
+
+  it('blocks saving conflicting strengths and asks on scan without saving both', async () => {
+    const conflictSave = await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'Amoxicillin 500mg',
+        strength: '250mg',
+        category: 'Kabsul (Capsule)',
+        batchNo: 'CONF-1',
+        quantity: 10,
+        expiryDate: '2028-06',
+      },
+    });
+    assert.equal(conflictSave.status, 400);
+    assert.equal(conflictSave.data.error, 'STRENGTH_CONFLICT');
+
+    // Normalized matching strength is allowed
+    const matchingSave = await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'Amoxicillin 500mg',
+        strength: '500 mg',
+        category: 'Kabsul (Capsule)',
+        batchNo: 'CONF-OK',
+        quantity: 5,
+        expiryDate: '2028-06',
+      },
+    });
+    assert.equal(matchingSave.status, 201);
+
+    // Scan conflict clears conflicting strength and asks user
+    setGeminiFetch(async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                medicineName: 'Amoxicillin 500mg',
+                strength: '250mg',
+                category: 'Kabsul (Capsule)',
+                batchNo: 'SCAN-CONF',
+                expiryDate: '2028-05',
+                supplier: '',
+              }),
+            }],
+          },
+        }],
+      }),
+    }));
+    const form = new FormData();
+    form.append('image', new Blob([Buffer.from('fake-image')], { type: 'image/png' }), 'box.png');
+    const scanRes = await api('/api/scan', { method: 'POST', token: ownerAToken, body: form });
+    setGeminiFetch(null);
+    assert.equal(scanRes.status, 200);
+    assert.equal(scanRes.data.requiresClarification, true);
+    assert.equal(scanRes.data.strengthConflict.conflict, true);
+    assert.equal(scanRes.data.draft.strength, '');
+  });
+});

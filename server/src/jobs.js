@@ -1,5 +1,5 @@
 const { Pharmacy, Batch, Medicine, Alert, StockAlert, JobRun } = require('../models');
-const { daysLeft, level, mogadishuDateKey, mogadishuHour, formatUtcDate } = require('../expiry');
+const { daysLeft, level, mogadishuDateKey, mogadishuHour, formatUtcDate, expiryRecommendation } = require('../expiry');
 const { getConfig } = require('./config');
 const { sendAlertEmail } = require('./email');
 const { logError } = require('./errors');
@@ -7,13 +7,14 @@ const { logError } = require('./errors');
 function buildAlertMessage(medicineName, batchNo, expiryDate, lvl, days) {
   const dateStr = formatUtcDate(expiryDate);
   if (lvl === 'expired') {
-    return `${medicineName} (Batch ${batchNo}) wuu dhacay ${dateStr} (${Math.abs(days)} maalmood dhaafay). Ka saar kaydka la heli karo.`;
+    return `${medicineName} (Batch ${batchNo}) wuu dhacay ${dateStr} (${Math.abs(days)} maalmood dhaafay). Ka saar, farmasiiste ha hubiyo.`;
   }
-  return `${medicineName} (Batch ${batchNo}) wuxuu dhacayaa ${dateStr} (${days} maalmood haray, heerka ${lvl} maalmood).`;
+  const advice = expiryRecommendation(days);
+  return `${medicineName} (Batch ${batchNo}) wuxuu dhacayaa ${dateStr} (${days} maalmood haray, heerka ${lvl} maalmood).${advice ? ` ${advice}.` : ''}`;
 }
 
 function buildLowStockAlertMessage(medicineName, availableQuantity, threshold) {
-  return `Kaydka ${medicineName} waa hooseeyaa: ${availableQuantity} xabbo ayaa la heli karaa, xadka digniintuna waa ${threshold}.`;
+  return `Kaydka ${medicineName} wuu sii dhammaanayaa: ${availableQuantity} xabbo ayaa la heli karaa, xadka digniintuna waa ${threshold}.`;
 }
 
 // Run deterministic expiry checks for one pharmacy or all active pharmacies.

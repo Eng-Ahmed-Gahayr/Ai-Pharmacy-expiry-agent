@@ -109,9 +109,10 @@ export const SO = {
     prioritiesExplain: 'Sharax AI',
     prioritiesLoading: 'Waa la xisaabinayaa mudnaanta...',
     priorityAction: {
-      remove: 'Ka saar (lama iibin karo)',
-      contact_supplier: 'La xidhiidh keenaha',
-      sell_first: 'Hore u iibi',
+      remove: 'Ka saar, farmasiiste ha hubiyo',
+      pharmacist_decide: "Farmasiistuhu ha go'aamiyo: iibi hore ama celi",
+      contact_supplier: "Farmasiistuhu ha go'aamiyo: iibi hore ama celi",
+      sell_first: "Farmasiistuhu ha go'aamiyo: iibi hore ama celi",
     },
     currencyUnit: '$',
     units: 'xabbo',

@@ -207,7 +207,7 @@ export default function DashboardPage({ onNavigate, refreshKey }) {
                           ? 'bg-soon text-soon-text'
                           : 'bg-primary text-white'
                     }`}>
-                      {SO.dashboard.priorityAction[item.action] || item.action}
+                      {item.recommendation || SO.dashboard.priorityAction[item.action] || item.action}
                     </span>
                   </div>
                 ))}

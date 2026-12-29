@@ -65,8 +65,17 @@ function report(batches, now = new Date(), thresholds = [7, 30, 60, 90]) {
   };
 }
 
+const ACTION_REMOVE_TEXT = 'Ka saar, farmasiiste ha hubiyo';
+const ACTION_DECIDE_TEXT = "Farmasiistuhu ha go'aamiyo: iibi hore ama celi";
+
+function expiryRecommendation(days) {
+  if (days <= 7) return ACTION_REMOVE_TEXT;
+  if (days <= 90) return ACTION_DECIDE_TEXT;
+  return '';
+}
+
 // Deterministic daily priority ranking ("Maxaan maanta qabtaa?").
-// Expired stock is ALWAYS assigned action='remove' and NEVER suggested for sale.
+// Expired and <= 7 day stock is ALWAYS assigned action='remove' and NEVER suggested for sale.
 function rankDailyPriorities(batches, now = new Date()) {
   const ranked = batches
     .filter(b => b.quantity > 0 && (!b.status || b.status === 'active'))
@@ -74,27 +83,31 @@ function rankDailyPriorities(batches, now = new Date()) {
       const days = typeof b.days === 'number' ? b.days : daysLeft(b.expiryDate, now);
       const value = b.purchasePrice != null ? Number((b.quantity * b.purchasePrice).toFixed(2)) : 0;
       const missingPrice = b.purchasePrice == null;
-      const hasSupplier = Boolean(String(b.supplier || '').trim());
 
       let tier;
       let action;
+      let recommendation;
       if (days < 0) {
         tier = 0;
         action = 'remove'; // NEVER suggest expired stock for sale!
+        recommendation = ACTION_REMOVE_TEXT;
       } else if (days <= 7) {
         tier = 1;
-        action = 'sell_first';
+        action = 'remove'; // NEVER suggest <= 7 days stock for sale!
+        recommendation = ACTION_REMOVE_TEXT;
       } else if (days <= 30) {
         tier = 2;
-        action = hasSupplier ? 'contact_supplier' : 'sell_first';
+        action = 'pharmacist_decide';
+        recommendation = ACTION_DECIDE_TEXT;
       } else if (days <= 90) {
         tier = 3;
-        action = hasSupplier ? 'contact_supplier' : 'sell_first';
+        action = 'pharmacist_decide';
+        recommendation = ACTION_DECIDE_TEXT;
       } else {
         return null;
       }
 
-      return { ...b, days, value, missingPrice, tier, action };
+      return { ...b, days, value, missingPrice, tier, action, recommendation };
     })
     .filter(Boolean)
     .sort((a, b) => {
@@ -107,8 +120,9 @@ function rankDailyPriorities(batches, now = new Date()) {
     items: ranked,
     counts: {
       remove: ranked.filter(i => i.action === 'remove').length,
-      contact_supplier: ranked.filter(i => i.action === 'contact_supplier').length,
-      sell_first: ranked.filter(i => i.action === 'sell_first').length,
+      pharmacist_decide: ranked.filter(i => i.action === 'pharmacist_decide').length,
+      contact_supplier: 0,
+      sell_first: 0,
     },
     totalValue: Number(ranked.reduce((s, i) => s + i.value, 0).toFixed(2)),
     missingPrice: ranked.filter(i => i.missingPrice).length,
@@ -116,6 +130,9 @@ function rankDailyPriorities(batches, now = new Date()) {
 }
 
 module.exports = {
+  ACTION_REMOVE_TEXT,
+  ACTION_DECIDE_TEXT,
+  expiryRecommendation,
   parseExpiry,
   daysLeft,
   level,

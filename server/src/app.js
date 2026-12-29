@@ -39,7 +39,13 @@ const { parseBarcodeScan } = require('./barcode');
 const {
   enrichBatch,
   getEnrichedBatches,
+  computeExpiryTotals,
   summarizeBatches,
+  detectStrengthConflict,
+  getLiveAlerts,
+  syncStockAlertsForPharmacy,
+  refreshDailySummary,
+  onStockChanged,
   validateRegisterInput,
   createBatchRecord,
   applyStockAction,
@@ -829,6 +835,7 @@ function createApp() {
         { returnDocument: 'after', runValidators: true }
       ).lean();
       if (!medicine) return res.status(404).json({ error: 'NOT_FOUND', message: 'Medicine not found' });
+      await syncStockAlertsForPharmacy(req.user.pharmacyId);
       return res.json({ item: { id: String(medicine._id), lowStockThreshold: medicine.lowStockThreshold } });
     } catch (err) {
       return next(err);
@@ -983,6 +990,7 @@ function createApp() {
           form: req.body.category,
         });
       }
+      await onStockChanged(req.user.pharmacyId, req.pharmacy);
       return res.status(201).json({ item: created.item });
     } catch (err) {
       return next(err);
@@ -1030,6 +1038,7 @@ function createApp() {
         { returnDocument: 'after' }
       ).lean();
       if (!batch) return res.status(404).json({ error: 'NOT_FOUND', message: 'Batch not found' });
+      await onStockChanged(req.user.pharmacyId, req.pharmacy);
       const med = await Medicine.findOne({ _id: batch.medicineId, pharmacyId: req.user.pharmacyId }).lean();
       const medById = new Map(med ? [[String(med._id), med]] : []);
       return res.json({ item: enrichBatch(batch, medById, req.pharmacy?.thresholds) });
@@ -1059,6 +1068,7 @@ function createApp() {
       if (!result.ok) {
         return res.status(result.status).json({ error: result.error, message: result.message });
       }
+      await onStockChanged(req.user.pharmacyId, req.pharmacy);
       const med = await Medicine.findOne({ _id: result.batch.medicineId, pharmacyId: req.user.pharmacyId }).lean();
       const medById = new Map(med ? [[String(med._id), med]] : []);
       return res.json({
@@ -1128,81 +1138,16 @@ function createApp() {
   // Alerts & settings (B5, B6)
   app.get('/api/alerts', requireAuth, requireRole('owner', 'employee'), async (req, res, next) => {
     try {
-      const filter = { pharmacyId: req.user.pharmacyId };
-      if (req.query.unread === 'true') filter.readAt = null;
-      if (req.query.level) filter.level = String(req.query.level);
-
-      const includeExpiry = req.query.level !== 'low_stock';
-      const includeLowStock = !req.query.level || req.query.level === 'low_stock';
-      const alerts = includeExpiry
-        ? await Alert.find(filter).sort({ createdAt: -1 }).limit(200).lean()
-        : [];
-      const batchIds = [...new Set(alerts.map(a => String(a.batchId)))];
-      const batches = await Batch.find({ _id: { $in: batchIds }, pharmacyId: req.user.pharmacyId }).lean();
-      const meds = await Medicine.find({
-        _id: { $in: batches.map(b => b.medicineId) },
-        pharmacyId: req.user.pharmacyId,
-      }).lean();
-      const medMap = new Map(meds.map(m => [String(m._id), m]));
-      const batchMap = new Map(batches.map(b => [String(b._id), b]));
-
-      let stockItems = [];
-      if (includeLowStock) {
-        const stockFilter = { pharmacyId: req.user.pharmacyId };
-        if (req.query.unread === 'true') {
-          stockFilter.readAt = null;
-          stockFilter.active = true;
-        }
-        stockItems = await StockAlert.find(stockFilter).sort({ createdAt: -1 }).limit(200).lean();
-      }
-      const stockMedicineIds = [...new Set(stockItems.map(a => String(a.medicineId)))];
-      const stockMedicines = stockMedicineIds.length
-        ? await Medicine.find({ _id: { $in: stockMedicineIds }, pharmacyId: req.user.pharmacyId }).lean()
-        : [];
-      const stockMedicineMap = new Map(stockMedicines.map(m => [String(m._id), m]));
-
-      const items = [
-        ...alerts.map(a => {
-          const b = batchMap.get(String(a.batchId));
-          const med = b ? medMap.get(String(b.medicineId)) : null;
-          return {
-            id: String(a._id),
-            type: 'expiry',
-            batchId: String(a.batchId),
-            medicineName: med ? med.name : '',
-            batchNo: b ? b.batchNo : '',
-            expiryDate: formatUtcDate(a.expiryDate),
-            level: a.level === 'expired' ? 'expired' : Number(a.level),
-            message: a.message,
-            readAt: a.readAt || null,
-            emailStatus: a.emailStatus || 'not_configured',
-            emailError: a.emailError || '',
-            createdAt: a.createdAt,
-          };
-        }),
-        ...stockItems.map(a => {
-          const med = stockMedicineMap.get(String(a.medicineId));
-          return {
-            id: String(a._id),
-            type: 'low_stock',
-            medicineId: String(a.medicineId),
-            medicineName: med ? med.name : '',
-            strength: med ? med.strength || '' : '',
-            availableQuantity: a.availableQuantity,
-            threshold: a.threshold,
-            message: a.message,
-            clearedAt: a.clearedAt || null,
-            readAt: a.readAt || null,
-            emailStatus: a.emailStatus || 'not_configured',
-            emailError: a.emailError || '',
-            createdAt: a.createdAt,
-          };
-        }),
-      ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 200);
+      const live = await getLiveAlerts(req.user.pharmacyId, req.pharmacy, {
+        unreadOnly: req.query.unread === 'true',
+        level: req.query.level ? String(req.query.level) : '',
+        limit: 200,
+      });
 
       return res.json({
         emailConfigured: isEmailConfigured(getConfig()),
-        items,
+        items: live.items,
+        unreadCount: live.unreadCount,
       });
     } catch (err) {
       return next(err);
@@ -1275,6 +1220,9 @@ function createApp() {
         return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'No valid settings to update' });
       }
       const pharmacy = await Pharmacy.findByIdAndUpdate(req.user.pharmacyId, { $set: update }, { returnDocument: 'after' }).lean();
+      if (update.thresholds) {
+        await refreshDailySummary(req.user.pharmacyId, pharmacy);
+      }
       return res.json({
         thresholds: pharmacy.thresholds,
         alertEmail: pharmacy.alertEmail || '',
@@ -1289,13 +1237,12 @@ function createApp() {
     try {
       const items = await getEnrichedBatches(req.user.pharmacyId, req.pharmacy);
       const summary = summarizeBatches(items);
-      const [unreadExpiryAlerts, unreadStockAlerts, jobWarning, latestSummary] = await Promise.all([
-        Alert.countDocuments({ pharmacyId: req.user.pharmacyId, readAt: null }),
-        StockAlert.countDocuments({ pharmacyId: req.user.pharmacyId, readAt: null, active: true }),
+      const [liveAlerts, jobWarning, latestSummary] = await Promise.all([
+        getLiveAlerts(req.user.pharmacyId, req.pharmacy, { unreadOnly: true, limit: 200 }),
         checkJobWarning(),
         DailySummary.findOne({ pharmacyId: req.user.pharmacyId }).sort({ dateKey: -1 }).lean(),
       ]);
-      const unreadAlerts = unreadExpiryAlerts + unreadStockAlerts;
+      const unreadAlerts = liveAlerts.unreadCount;
 
       return res.json({
         ...summary,
@@ -1357,20 +1304,15 @@ function createApp() {
         includeNormal: req.query.includeNormal === 'true',
       });
 
-      const availableQuantity = filtered.reduce((s, i) => s + i.availableQuantity, 0);
-      const expiredQuantity = filtered.reduce((s, i) => s + i.expiredQuantity, 0);
-      const valueAtRisk = filtered
-        .filter(i => i.bucket !== 'normal')
-        .reduce((s, i) => s + i.quantity * (i.purchasePrice || 0), 0);
-      const missingPrice = filtered.filter(i => i.purchasePrice == null).length;
+      const totals = computeExpiryTotals(filtered);
 
       return res.json({
         items: filtered,
-        availableQuantity,
-        expiredQuantity,
-        totalQuantity: availableQuantity + expiredQuantity,
-        valueAtRisk: Number(valueAtRisk.toFixed(2)),
-        missingPrice,
+        availableQuantity: totals.availableStock,
+        expiredQuantity: totals.expiredStock,
+        totalQuantity: totals.totalQuantity,
+        valueAtRisk: totals.valueAtRisk,
+        missingPrice: totals.missingPrice,
       });
     } catch (err) {
       return next(err);
@@ -1433,15 +1375,12 @@ function createApp() {
         supplier: req.body?.supplier,
         includeNormal: req.body?.includeNormal === true,
       });
-      const valueAtRisk = filtered
-        .filter(i => i.bucket !== 'normal')
-        .reduce((s, i) => s + i.quantity * (i.purchasePrice || 0), 0);
-      const missingPrice = filtered.filter(i => i.purchasePrice == null).length;
+      const totals = computeExpiryTotals(filtered);
       return res.json({
         tool: 'report',
         dataAsPassiveRecords: true,
-        valueAtRisk: Number(valueAtRisk.toFixed(2)),
-        missingPrice,
+        valueAtRisk: totals.valueAtRisk,
+        missingPrice: totals.missingPrice,
         items: filtered,
       });
     } catch (err) {
@@ -1660,18 +1599,22 @@ function createApp() {
           }
 
           if (name === 'list_alerts') {
-            const filter = { pharmacyId };
-            if (args.unreadOnly === true) filter.readAt = null;
-            if (args.level) filter.level = String(args.level);
-            const alerts = await Alert.find(filter).sort({ createdAt: -1 }).limit(30).lean();
+            const live = await getLiveAlerts(pharmacyId, req.pharmacy, {
+              unreadOnly: args.unreadOnly === true,
+              level: args.level ? String(args.level) : '',
+              limit: 30,
+            });
             return {
               dataAsPassiveRecords: true,
-              count: alerts.length,
-              items: alerts.map(a => ({
-                id: String(a._id),
-                batchId: String(a.batchId),
-                level: a.level,
-                expiryDate: formatUtcDate(a.expiryDate),
+              count: live.items.length,
+              items: live.items.map(a => ({
+                id: a.id,
+                type: a.type,
+                batchId: a.batchId || null,
+                medicineId: a.medicineId || null,
+                level: a.type === 'low_stock' ? 'low_stock' : a.level,
+                expiryDate: a.expiryDate || null,
+                recommendation: a.recommendation || '',
                 message: sanitizeDataText(a.message, 220),
                 read: Boolean(a.readAt),
                 emailStatus: a.emailStatus || 'not_configured',
@@ -1708,18 +1651,13 @@ function createApp() {
               supplier: args.supplier,
               includeNormal: args.includeNormal === true,
             });
-            const availableQuantity = filtered.reduce((s, i) => s + i.availableQuantity, 0);
-            const expiredQuantity = filtered.reduce((s, i) => s + i.expiredQuantity, 0);
-            const valueAtRisk = filtered
-              .filter(i => i.bucket !== 'normal')
-              .reduce((s, i) => s + i.quantity * (i.purchasePrice || 0), 0);
-            const missingPrice = filtered.filter(i => i.purchasePrice == null).length;
+            const totals = computeExpiryTotals(filtered);
             return {
               dataAsPassiveRecords: true,
-              availableQuantity,
-              expiredQuantity,
-              valueAtRisk: Number(valueAtRisk.toFixed(2)),
-              missingPrice,
+              availableQuantity: totals.availableStock,
+              expiredQuantity: totals.expiredStock,
+              valueAtRisk: totals.valueAtRisk,
+              missingPrice: totals.missingPrice,
               items: filtered.slice(0, 40).map(i => ({
                 id: i.id,
                 medicineName: sanitizeDataText(i.medicineName),
@@ -1739,7 +1677,7 @@ function createApp() {
             const ranked = rankDailyPriorities(all);
             return {
               dataAsPassiveRecords: true,
-              rule: 'NEVER suggest expired (action=remove) stock for sale.',
+              rule: 'For <= 7 days (including expired): NEVER suggest selling; say "Ka saar, farmasiiste ha hubiyo". For 8-90 days: say "Farmasiistuhu ha go\'aamiyo: iibi hore ama celi".',
               counts: ranked.counts,
               totalValue: ranked.totalValue,
               missingPrice: ranked.missingPrice,
@@ -1753,6 +1691,7 @@ function createApp() {
                 missingPrice: i.missingPrice,
                 supplier: sanitizeDataText(i.supplier, 80),
                 action: i.action,
+                recommendation: i.recommendation,
               })),
             };
           }
@@ -1819,6 +1758,10 @@ function createApp() {
                 supplier: raw?.supplier,
                 purchasePrice: raw?.purchasePrice,
               });
+              const hasConflict = Boolean(checked.strengthConflict?.conflict);
+              if (hasConflict) {
+                checked.draft.strength = ''; // Do not save both conflicting strengths!
+              }
               const proposal = await AgentProposal.create({
                 pharmacyId,
                 createdBy: req.user.id,
@@ -1826,7 +1769,7 @@ function createApp() {
                 type: 'register_batch',
                 payload: checked.draft,
                 missingFields: checked.missingFields,
-                note: '',
+                note: hasConflict ? checked.strengthConflict.message : '',
                 status: 'pending',
               });
               const formatted = formatProposal(proposal.toObject());
@@ -1839,6 +1782,7 @@ function createApp() {
                 expiryDate: checked.draft.expiryDate,
                 quantity: checked.draft.quantity,
                 missingFields: checked.missingFields,
+                strengthConflict: hasConflict ? checked.strengthConflict.message : '',
               });
             }
 
@@ -2230,6 +2174,7 @@ function createApp() {
         proposal.resolvedBy = req.user.id;
         proposal.resolvedAt = new Date();
         await proposal.save();
+        await onStockChanged(req.user.pharmacyId, req.pharmacy);
 
         return res.json({
           ok: true,
@@ -2289,6 +2234,7 @@ function createApp() {
       proposal.resolvedBy = req.user.id;
       proposal.resolvedAt = new Date();
       await proposal.save();
+      await onStockChanged(req.user.pharmacyId, req.pharmacy);
 
       return res.json({
         ok: true,
@@ -2343,9 +2289,15 @@ function createApp() {
           }
           return res.status(502).json({ error: 'SCAN_FAILED', message: scanRes.error });
         }
+        const strengthConflict = detectStrengthConflict(scanRes.draft.medicineName, scanRes.draft.strength);
+        const draft = strengthConflict.conflict
+          ? { ...scanRes.draft, strength: '' } // Do not save/fill both conflicting strengths.
+          : scanRes.draft;
         return res.json({
           requiresConfirmation: true,
-          draft: scanRes.draft,
+          requiresClarification: strengthConflict.conflict,
+          strengthConflict: strengthConflict.conflict ? strengthConflict : null,
+          draft,
         });
       } catch (innerErr) {
         return next(innerErr);
@@ -2427,11 +2379,16 @@ function createApp() {
         supplier: raw.supplier,
         purchasePrice: raw.purchasePrice,
       });
-      const { draft, missingFields, priceError } = checked;
+      const { draft, missingFields, priceError, strengthConflict } = checked;
 
       let status = 'valid';
       let error = '';
-      if (missingFields.length > 0 || priceError) {
+      if (strengthConflict?.conflict) {
+        status = 'invalid';
+        error = strengthConflict.message;
+        draft.strength = '';
+        invalid += 1;
+      } else if (missingFields.length > 0 || priceError) {
         status = 'invalid';
         const parts = [];
         if (missingFields.length > 0) parts.push(`missing/invalid: ${missingFields.join(', ')}`);
@@ -2662,6 +2619,9 @@ function createApp() {
       job.resolvedBy = req.user.id;
       job.resolvedAt = new Date();
       await job.save();
+      if (inserted > 0) {
+        await onStockChanged(req.user.pharmacyId, req.pharmacy);
+      }
 
       return res.json({ ok: true, importId: String(job._id), ...result });
     } catch (err) {

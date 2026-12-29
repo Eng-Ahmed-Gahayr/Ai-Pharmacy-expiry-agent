@@ -209,7 +209,11 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       const res = await apiRequest('/scan', { method: 'POST', body: form, isFormData: true });
       const d = res.draft || {};
       if (d.medicineName) setMedicineName(d.medicineName);
-      if (d.strength) setStrength(d.strength);
+      if (res.strengthConflict?.conflict) {
+        setStrength('');
+      } else if (d.strength) {
+        setStrength(d.strength);
+      }
       if (d.batchNo) setBatchNo(d.batchNo);
       if (d.expiryDate) setExpiryDate(d.expiryDate);
       if (d.supplier) setSupplier(d.supplier);
@@ -219,6 +223,9 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
           setCategorySelect('Kale');
           setCustomCategory(d.category);
         }
+      }
+      if (res.strengthConflict?.conflict) {
+        setError(res.strengthConflict.message);
       }
       setScanMsg(SO.addBatch.scanNotice);
     } catch (err) {
@@ -271,6 +278,7 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       if (onSaved) onSaved();
     } catch (err) {
       if (err.code === 'BARCODE_CONFLICT') setError(SO.addBatch.barcode.conflict);
+      else if (err.code === 'STRENGTH_CONFLICT') setError(err.message);
       else if (err.status === 409) setError(SO.addBatch.duplicate);
       else if (err.code === 'INVALID_EXPIRY') setError(SO.addBatch.invalidExpiry);
       else setError(err.message || SO.genericError);
