@@ -1478,6 +1478,7 @@ module.exports = {
   scanMedicineImage,
   scanInvoiceImage,
   extractMedicineText,
+  canonicalIntakeCategory,
   normalizeIntakeBatch,
   normalizePharmacyIntakeFields,
   converseMedicineIntake,

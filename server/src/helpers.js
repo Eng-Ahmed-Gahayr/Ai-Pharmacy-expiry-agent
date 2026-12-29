@@ -11,7 +11,7 @@ const {
   mogadishuDateKey,
 } = require('../expiry');
 const { hasValidCheckDigit } = require('./barcode');
-const { buildTemplateSummary } = require('./gemini');
+const { buildTemplateSummary, canonicalIntakeCategory } = require('./gemini');
 
 function enrichBatch(batchDoc, medById, thresholds, now = new Date()) {
   const med = medById.get(String(batchDoc.medicineId));
@@ -517,7 +517,8 @@ async function createBatchRecord({ pharmacyId, pharmacy, userId, input, source =
     }
     const sameName = medByBarcode.name.toLocaleLowerCase() === draft.medicineName.toLocaleLowerCase();
     const sameStrength = (medByBarcode.strength || '').toLocaleLowerCase() === draft.strength.toLocaleLowerCase();
-    if (!sameName || !sameStrength || medByBarcode.category !== draft.category) {
+    const sameCategory = canonicalIntakeCategory(medByBarcode.category).toLowerCase() === canonicalIntakeCategory(draft.category).toLowerCase();
+    if (!sameName || !sameStrength || !sameCategory) {
       return { ok: false, status: 409, error: 'BARCODE_CONFLICT', message: 'Barcode is already linked to another medicine' };
     }
     med = medByBarcode;

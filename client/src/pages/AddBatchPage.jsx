@@ -38,6 +38,10 @@ function previewExpiry(text) {
   return `${m[1]}-${m[2]}-${String(d).padStart(2, '0')}`;
 }
 
+function fillTemplate(template, vars) {
+  return String(template || '').replace(/\{(\w+)\}/g, (_, key) => vars[key] ?? '');
+}
+
 function computeMissingFields(draft) {
   const missing = [];
   if (!String(draft?.medicineName || '').trim()) missing.push('medicineName');
@@ -176,11 +180,20 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
         expiryDate: result.expiryDate || '',
       };
       setDraft(nextDraft);
+      let assistantText;
       if (result.medicine) {
-        setBarcodeMsg(result.source === 'catalogue' ? SO.addBatch.barcode.catalogueFound : SO.addBatch.barcode.found);
+        const fromCatalogue = result.source === 'catalogue';
+        setBarcodeMsg(fromCatalogue ? SO.addBatch.barcode.catalogueFound : SO.addBatch.barcode.found);
+        const label = [result.medicine.name, result.medicine.strength, result.medicine.category].filter(Boolean).join(' · ');
+        assistantText = fillTemplate(
+          fromCatalogue ? SO.addBatch.barcode.chatCatalogue : SO.addBatch.barcode.chatFound,
+          { barcode: result.barcode, name: label }
+        );
       } else {
         setBarcodeMsg(SO.addBatch.barcode.unknown);
+        assistantText = fillTemplate(SO.addBatch.barcode.chatUnknown, { barcode: result.barcode });
       }
+      setChatMessages(prev => [...prev, { role: 'assistant', text: assistantText }]);
     } catch (err) {
       if (err.code === 'INVALID_BARCODE_CHECK_DIGIT') setBarcodeErr(SO.addBatch.barcode.checkDigitInvalid);
       else setBarcodeErr(SO.addBatch.barcode.lookupFailed);

@@ -534,6 +534,24 @@ describe('B3-B4 & T1: Medicines, Batches, Expiry Edge Cases, Actions', () => {
     });
     assert.equal(conflict.status, 409);
     assert.equal(conflict.data.error, 'BARCODE_CONFLICT');
+
+    // Legacy pharmacy category labels and the canonical form name are treated as the same form on barcode confirm.
+    const canonicalCategoryConfirm = await api('/api/batches', {
+      method: 'POST',
+      token: ownerAToken,
+      body: {
+        medicineName: 'KnownGS1Medicine',
+        strength: '250mg',
+        category: 'Capsule',
+        barcode: knownGtin,
+        batchNo: 'LOT-CANON',
+        quantity: 2,
+        expiryDate: '2028-05',
+        confirm: true,
+      },
+    });
+    assert.equal(canonicalCategoryConfirm.status, 201);
+    assert.equal(canonicalCategoryConfirm.data.item.medicineId, String(knownMedicine._id));
   });
 
   it('requires confirm: true for stock actions and records ActionLog', async () => {
