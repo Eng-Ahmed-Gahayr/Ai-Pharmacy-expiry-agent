@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, downloadFile } from '../api';
 import { decodeBarcodeImage } from '../barcodeReader';
+import { resizeImageForUpload } from '../imageResize';
 import { SO } from '../so';
 
 const EMPTY_DRAFT = {
@@ -247,8 +248,9 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
     setStrengthConflict(null);
     setScanning(true);
     try {
+      const resized = await resizeImageForUpload(file);
       const form = new FormData();
-      form.append('image', file);
+      form.append('image', resized);
       const res = await apiRequest('/scan', { method: 'POST', body: form, isFormData: true });
       const d = res.draft || {};
       setDraft(prev => ({
@@ -266,7 +268,8 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       }
       setScanMsg(SO.addBatch.scanNotice);
     } catch (err) {
-      if (err.code === 'NOT_CONFIGURED' || err.status === 503) setScanMsg(SO.addBatch.scanNotConfigured);
+      if (err.code === 'IMAGE_TOO_LARGE') setScanMsg(SO.addBatch.imageTooLarge);
+      else if (err.code === 'NOT_CONFIGURED' || err.status === 503) setScanMsg(SO.addBatch.scanNotConfigured);
       else setScanMsg(SO.addBatch.scanFailed);
     } finally {
       setScanning(false);
@@ -450,8 +453,9 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
     setInvRows([]);
     setInvBusy(true);
     try {
+      const resized = await resizeImageForUpload(file);
       const form = new FormData();
-      form.append('image', file);
+      form.append('image', resized);
       const res = await apiRequest('/imports/invoice/preview', { method: 'POST', body: form, isFormData: true });
       setInvPreview(res);
       setInvRows((res.rows || []).map(r => ({
@@ -469,7 +473,8 @@ export default function AddBatchPage({ disabled, geminiConfigured, onSaved }) {
       })));
       if ((res.rows || []).length === 0) setInvMsg(SO.addBatch.invoice.empty);
     } catch (err) {
-      if (err.code === 'NOT_CONFIGURED' || err.status === 503) setInvErr(SO.addBatch.invoice.notConfigured);
+      if (err.code === 'IMAGE_TOO_LARGE') setInvErr(SO.addBatch.imageTooLarge);
+      else if (err.code === 'NOT_CONFIGURED' || err.status === 503) setInvErr(SO.addBatch.invoice.notConfigured);
       else setInvErr(err.message || SO.addBatch.invoice.failed);
     } finally {
       setInvBusy(false);

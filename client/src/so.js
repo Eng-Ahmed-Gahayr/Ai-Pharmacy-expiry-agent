@@ -219,6 +219,7 @@ export const SO = {
     scanNotice: 'Image results are a draft. Review them before saving. Unclear fields are left blank.',
     scanNotConfigured: 'AI image scanning is not configured. Ask an administrator to configure the AI provider.',
     scanFailed: 'The image could not be read. Tell the assistant the details instead.',
+    imageTooLarge: 'The photo is still too large after resizing. Please take a smaller photo and try again.',
     medicineName: 'Medicine name',
     medicineNameHint: 'Enter the name exactly as printed on the package',
     strength: 'Strength (optional)',

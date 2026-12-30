@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -292,6 +293,9 @@ function createApp() {
   const app = express();
 
   app.disable('x-powered-by');
+  if (process.env.VERCEL) {
+    app.set('trust proxy', 1);
+  }
   app.use(helmet());
   app.use(cors({
     origin(origin, cb) {
@@ -321,6 +325,8 @@ function createApp() {
       return res.json({
         ok: dbOk,
         db: dbOk ? 'connected' : 'disconnected',
+        jwtConfigured: Boolean(cfg.jwtSecret && cfg.jwtSecret.length >= 16),
+        cronConfigured: Boolean(process.env.CRON_SECRET),
         emailConfigured: isEmailConfigured(cfg),
         geminiConfigured: isLlmConfigured(cfg),
         llmConfigured: isLlmConfigured(cfg),
@@ -333,6 +339,33 @@ function createApp() {
           warnDays: backupWarning.warnDays,
         },
       });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Vercel Cron endpoint (04:00 UTC daily = 07:00 Africa/Mogadishu), strictly protected by CRON_SECRET.
+  app.get('/api/cron/daily', async (req, res, next) => {
+    try {
+      const cronSecret = process.env.CRON_SECRET || '';
+      if (!cronSecret) {
+        return res.status(503).json({
+          error: 'NOT_CONFIGURED',
+          message: 'CRON_SECRET is not configured',
+        });
+      }
+      const authHeader = String(req.headers.authorization || '');
+      const expected = `Bearer ${cronSecret}`;
+      const providedBuf = Buffer.from(authHeader);
+      const expectedBuf = Buffer.from(expected);
+      if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+        return res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'Invalid cron authorization',
+        });
+      }
+      const result = await runExpiryJob({ recordJobRun: true, sendEmails: true });
+      return res.status(result.ok ? 200 : 500).json(result);
     } catch (err) {
       return next(err);
     }

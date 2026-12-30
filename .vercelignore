@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+backups/
+docs/
+server/tests/
+*.log
+*.enc

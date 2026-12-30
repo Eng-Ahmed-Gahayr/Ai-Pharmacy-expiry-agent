@@ -6,6 +6,7 @@
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "seed:admin": "node src/scripts/seedAdmin.js",
+    "seed:atlas": "node src/scripts/seedAtlas.js",
     "backup": "node src/scripts/backup.js",
     "restore": "node src/scripts/restore.js",
     "test": "node test.js && node --test tests/*.test.js"

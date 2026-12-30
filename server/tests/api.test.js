@@ -4005,3 +4005,68 @@ describe('M1: Encrypted Backups, Retention, Logging, Admin 2-Day Warning', () =>
     }
   });
 });
+
+describe('Vercel Deployment: Cron Secret, DB Reuse, API Entry, Seed Guard', () => {
+  it('protects /api/cron/daily with CRON_SECRET and runs expiry job when authorized', async () => {
+    const prevSecret = process.env.CRON_SECRET;
+    try {
+      delete process.env.CRON_SECRET;
+      const unsetRes = await api('/api/cron/daily');
+      assert.equal(unsetRes.status, 503);
+      assert.equal(unsetRes.data.error, 'NOT_CONFIGURED');
+
+      process.env.CRON_SECRET = 'test-cron-secret-value-123456';
+      const missingHeader = await api('/api/cron/daily');
+      assert.equal(missingHeader.status, 401);
+      assert.equal(missingHeader.data.error, 'UNAUTHORIZED');
+
+      const wrongHeader = await api('/api/cron/daily', {
+        headers: { Authorization: 'Bearer wrong-secret' },
+      });
+      assert.equal(wrongHeader.status, 401);
+
+      const okRes = await api('/api/cron/daily', {
+        headers: { Authorization: 'Bearer test-cron-secret-value-123456' },
+      });
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.data.ok, true);
+      assert.ok(okRes.data.runDate);
+    } finally {
+      if (prevSecret === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = prevSecret;
+    }
+  });
+
+  it('reuses the Mongoose connection across invocations via connectDb and loads api/index.js', async () => {
+    const path = require('path');
+    const fs = require('fs');
+    const { spawnSync } = require('child_process');
+    const { connectDb } = require('../src/db');
+
+    const c1 = await connectDb(TEST_URI);
+    const c2 = await connectDb(TEST_URI);
+    assert.equal(c1, c2);
+    assert.equal(mongoose.connection.readyState, 1);
+
+    // api/index.js must export an Express app function cleanly
+    const apiHandler = require('../../api/index');
+    assert.equal(typeof apiHandler, 'function');
+
+    // vercel.json must define daily 04:00 UTC cron hitting /api/cron/daily
+    const vercelCfg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../vercel.json'), 'utf8'));
+    assert.equal(vercelCfg.outputDirectory, 'client/dist');
+    assert.ok(Array.isArray(vercelCfg.crons));
+    assert.equal(vercelCfg.crons[0].path, '/api/cron/daily');
+    assert.equal(vercelCfg.crons[0].schedule, '0 4 * * *');
+
+    // seedAtlas.js must refuse to run when MONGODB_URI is not explicitly set
+    const seedCheck = spawnSync(process.execPath, [
+      path.resolve(__dirname, '../src/scripts/seedAtlas.js'),
+    ], {
+      encoding: 'utf8',
+      env: { ...process.env, MONGODB_URI: '' },
+    });
+    assert.notEqual(seedCheck.status, 0);
+    assert.match(seedCheck.stderr, /MONGODB_URI/i);
+  });
+});

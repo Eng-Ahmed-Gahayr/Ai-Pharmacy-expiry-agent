@@ -11,10 +11,17 @@ function getConfig() {
   const mongoTestUri = process.env.MONGODB_TEST_URI || 'mongodb://127.0.0.1:27017/pharmacy_test';
   const jwtSecret = process.env.JWT_SECRET || '';
   const jwtExpiresIn = process.env.JWT_EXPIRES_IN || '12h';
-  const clientOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
+  const configuredOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
     .split(',')
-    .map(s => s.trim())
+    .map(s => s.trim().replace(/\/+$/, ''))
     .filter(Boolean);
+  const vercelOrigins = [
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL.trim().replace(/\/+$/, '')}` : '',
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim().replace(/\/+$/, '')}`
+      : '',
+  ].filter(Boolean);
+  const clientOrigins = [...new Set([...configuredOrigins, ...vercelOrigins])];
 
   const smtp = {
     host: process.env.SMTP_HOST || '',
