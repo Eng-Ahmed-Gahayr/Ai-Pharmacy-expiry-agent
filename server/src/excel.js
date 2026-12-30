@@ -1,5 +1,4 @@
-const { readSheet, SheetNotFoundError } = require('read-excel-file/node');
-const writeXlsxFile = require('write-excel-file/node').default;
+﻿const { readSheet, SheetNotFoundError } = require('read-excel-file/node');
 const { Medicine, Batch } = require('../models');
 const { formatUtcDate } = require('../expiry');
 const { validateRegisterInput } = require('./helpers');
@@ -105,6 +104,7 @@ async function buildTemplateWorkbook() {
       ],
     },
   ];
+  const writeXlsxFile = require('write-excel-file/node').default;
   return writeXlsxFile(sheets);
 }
 
