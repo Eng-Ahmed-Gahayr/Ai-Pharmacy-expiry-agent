@@ -191,3 +191,4 @@ node server/src/scripts/restore.js `
 4. Update dependencies every month (`npm audit`, then run `npm --prefix server test` and `npm --prefix client run build`). Currently both `server` and `client` report `found 0 vulnerabilities` (`--omit=dev`).
 5. Set up daily `mongodump` backups off-site (outside the server).
 6. If a pharmacy does not pay, the admin can set `subscriptionStatus = unpaid` - the account becomes **read-only**, and data is preserved.
+7. https://ai-pharmacy-expiry-agent-git-master-maqaayad.vercel.app/
